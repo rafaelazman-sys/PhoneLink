@@ -358,6 +358,7 @@ class EspBleManager(private val context: Context) {
             val obj = JSONObject(raw)
             _espStatus.value = EspStatusInfo(
                 ip = obj.optString("ip", ""),
+                dns = obj.optString("dns", "kliclink.local"),
                 apMode = obj.optBoolean("ap", false),
                 ssid = obj.optString("ssid", ""),
                 pendingCount = obj.optInt("pending", 0),

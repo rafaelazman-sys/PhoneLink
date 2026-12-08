@@ -35,6 +35,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -64,20 +65,25 @@ fun Esp32SetupScreen(
 ) {
     val context = LocalContext.current
     val detectedIp = state.espStatus?.ip?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
+    val detectedDns = state.espStatus?.dns?.takeIf { it.isNotBlank() } ?: "kliclink.local"
     var ipInput by remember(detectedIp, state.settings.manualEspIp) {
-        mutableStateOf(detectedIp ?: state.settings.manualEspIp.ifBlank { "192.168.4.1" })
+        mutableStateOf(detectedIp ?: state.settings.manualEspIp.ifBlank { "kliclink.local" })
     }
     var showFullCode by remember { mutableStateOf(false) }
+    var useIdfCode by remember { mutableStateOf(false) }
 
-    val saveInoLauncher = rememberLauncherForActivityResult(
+    val activeCode = if (useIdfCode) state.idfFirmwareCode else state.firmwareCode
+    val activeFilename = if (useIdfCode) "main.c" else "esp32_c3_kliclink.ino"
+
+    val saveFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain")
     ) { uri: Uri? ->
         if (uri != null) {
             runCatching {
                 context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(state.firmwareCode.toByteArray(Charsets.UTF_8))
+                    out.write(activeCode.toByteArray(Charsets.UTF_8))
                 }
-                Toast.makeText(context, "Firmware shranjen!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "$activeFilename shranjen!", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -109,14 +115,14 @@ fun Esp32SetupScreen(
                             Text("Odpri ESP32-C3 WWW vmesnik", style = MaterialTheme.typography.titleMedium)
                         }
                         Text(
-                            text = "Ob prvem zagonu ESP32-C3 ustvari omrežje KlicLink-Setup (192.168.4.1) s samodejnim skeniranjem WiFi omrežij. Ko se poveže na vaš WiFi, je vmesnik dosegljiv na njegovem IP naslovu ali http://kliclink.local/",
+                            text = "Na malem C3 OLED zaslonu sta prikazana IP naslov in DNS ime (http://$detectedDns). Za prvi zagon WiFi skenerja se povežite na AP KlicLink-Setup (192.168.4.1).",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         OutlinedTextField(
                             value = ipInput,
                             onValueChange = { ipInput = it },
-                            label = { Text("IP ali naslov ESP32-C3") },
+                            label = { Text("IP ali DNS naslov ESP32-C3") },
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -145,12 +151,12 @@ fun Esp32SetupScreen(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    ipInput = "kliclink.local"
-                                    onSaveManualIp("kliclink.local")
+                                    ipInput = detectedDns
+                                    onSaveManualIp(detectedDns)
                                 },
                                 modifier = Modifier.minimumInteractiveComponentSize()
                             ) {
-                                Text("mDNS")
+                                Text("DNS (.local)")
                             }
                         }
                     }
@@ -191,10 +197,30 @@ fun Esp32SetupScreen(
                                 tint = MaterialTheme.colorScheme.primary
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("ESP32-C3 Firmware (esp32_c3_kliclink.ino)", style = MaterialTheme.typography.titleMedium)
+                            Text("ESP32-C3 Firmware ($activeFilename)", style = MaterialTheme.typography.titleMedium)
                         }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = !useIdfCode,
+                                onClick = { useIdfCode = false },
+                                label = { Text("Arduino (.ino)") },
+                                modifier = Modifier.testTag("chip_arduino_fw")
+                            )
+                            FilterChip(
+                                selected = useIdfCode,
+                                onClick = { useIdfCode = true },
+                                label = { Text("ESP-IDF 4.x (C)") },
+                                modifier = Modifier.testTag("chip_idf_fw")
+                            )
+                        }
+
                         Text(
-                            text = "Vključuje: BLE strežnik, LittleFS dnevne CSV datoteke (/logs/YYYY-MM-DD.csv), spletno tabelo z dvema oknoma (levo čakajoči / desno opravljeni v sivi barvi), Excel CSV izvoz, WiFi skener in Backup/Restore nastavitev.\nArduino IDE: Board = ESP32C3 Dev Module, Partition Scheme = Default 4MB with spiffs.",
+                            text = if (useIdfCode) {
+                                "Nativna ESP-IDF v4.x C koda (NimBLE + I2C SSD1306 OLED na GPIO 5/6 + mDNS kliclink.local + POSIX TZ zimski/letni čas + SPIFFS CSV + esp_http_server). V CMakeLists.txt vključite nvs_flash, esp_wifi, esp_http_server, spiffs, mdns, bt."
+                            } else {
+                                "Arduino koda združljiva z IDF 4.x in 5.x (LittleFS/SPIFFS samodejno). Vključuje vgrajen SSD1306 OLED gonilnik (72x40 0.42\" in 128x64, pini 5/6 ali 8/9), mDNS kliclink.local, samodejni zimski/letni čas (CET/CEST) ter celoten dvodelni WWW vmesnik."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -206,8 +232,8 @@ fun Esp32SetupScreen(
                             Button(
                                 onClick = {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("esp32_c3_kliclink.ino", state.firmwareCode))
-                                    Toast.makeText(context, "Koda kopirana v odložišče", Toast.LENGTH_SHORT).show()
+                                    cm.setPrimaryClip(ClipData.newPlainText(activeFilename, activeCode))
+                                    Toast.makeText(context, "$activeFilename kopiran v odložišče", Toast.LENGTH_SHORT).show()
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -221,7 +247,7 @@ fun Esp32SetupScreen(
 
                             FilledTonalButton(
                                 onClick = {
-                                    saveInoLauncher.launch("esp32_c3_kliclink.ino")
+                                    saveFileLauncher.launch(activeFilename)
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -230,15 +256,15 @@ fun Esp32SetupScreen(
                             ) {
                                 Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Shrani .ino")
+                                Text("Shrani")
                             }
 
                             OutlinedButton(
                                 onClick = {
                                     val share = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, "esp32_c3_kliclink.ino")
-                                        putExtra(Intent.EXTRA_TEXT, state.firmwareCode)
+                                        putExtra(Intent.EXTRA_SUBJECT, activeFilename)
+                                        putExtra(Intent.EXTRA_TEXT, activeCode)
                                     }
                                     context.startActivity(Intent.createChooser(share, "Deli ESP32-C3 kodo"))
                                 },
@@ -256,7 +282,7 @@ fun Esp32SetupScreen(
                                 .fillMaxWidth()
                                 .testTag("toggle_firmware_preview_button")
                         ) {
-                            Text(if (showFullCode) "Skrij izvorno kodo" else "Prikaži izvorno kodo (${state.firmwareCode.lines().size} vrstic)")
+                            Text(if (showFullCode) "Skrij izvorno kodo" else "Prikaži izvorno kodo (${activeCode.lines().size} vrstic)")
                         }
 
                         if (showFullCode) {
@@ -266,7 +292,7 @@ fun Esp32SetupScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = state.firmwareCode,
+                                    text = activeCode,
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                                     modifier = Modifier
                                         .horizontalScroll(rememberScrollState())

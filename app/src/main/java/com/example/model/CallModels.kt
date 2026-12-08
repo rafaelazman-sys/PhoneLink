@@ -60,6 +60,7 @@ sealed interface BleConnectionState {
 
 data class EspStatusInfo(
     val ip: String = "",
+    val dns: String = "",
     val apMode: Boolean = false,
     val ssid: String = "",
     val pendingCount: Int = 0,

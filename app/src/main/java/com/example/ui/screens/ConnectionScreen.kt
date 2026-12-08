@@ -617,6 +617,12 @@ private fun EspTelemetryCard(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                StatBox(
+                    label = "DNS ime (brskalnik)",
+                    value = "http://${esp.dns.ifBlank { "kliclink.local" }}",
+                    mono = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -634,14 +640,27 @@ private fun EspTelemetryCard(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                if (esp.ip.isNotBlank() && esp.ip != "0.0.0.0") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (esp.ip.isNotBlank() && esp.ip != "0.0.0.0") {
+                        OutlinedButton(
+                            onClick = { onOpenWebUi(esp.ip) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Odpri IP")
+                        }
+                    }
                     OutlinedButton(
-                        onClick = { onOpenWebUi(esp.ip) },
-                        modifier = Modifier.fillMaxWidth()
+                        onClick = { onOpenWebUi(esp.dns.ifBlank { "kliclink.local" }) },
+                        modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Odpri spletno tabelo (${esp.ip})")
+                        Spacer(Modifier.width(6.dp))
+                        Text("Odpri DNS")
                     }
                 }
             } else {

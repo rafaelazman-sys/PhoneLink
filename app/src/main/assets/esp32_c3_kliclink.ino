@@ -1,44 +1,61 @@
 /*
- * KlicLink ESP32-C3 Firmware
- * --------------------------
- * BLE GATT Server + LittleFS Daily CSV Database + Real-Time Two-Pane Web UI
- * + First-Boot WiFi Auto-Scan Captive Portal + Settings Backup/Restore
- *
- * Board: ESP32C3 Dev Module (Arduino ESP32 Core 2.0.x / 3.x)
- * Partition Scheme: Default 4MB with spiffs (LittleFS)
- * USB CDC On Boot: Enabled (for Serial Monitor on native USB)
+ * KlicLink ESP32-C3 Firmware (Arduino Core - IDF 4.x & 5.x združljivo)
+ * ---------------------------------------------------------------------
+ * - BLE GATT strežnik (sprejem prejetih, zgrešenih in narejenih klicev + ura)
+ * - Mali OLED zaslon I2C SSD1306 (128x64 ali 72x40 0.42" C3 mini) brez zunanjih knjižnic
+ * - mDNS + DHCP Hostname (http://kliclink.local in http://kliclink) + IP prikaz
+ * - Samodejni zimski/letni čas (POSIX TZ + NTP + BLE sinhronizacija ure)
+ * - Dnevne CSV datoteke (/logs/YYYY-MM-DD.csv) v notranjem pomnilniku (LittleFS/SPIFFS)
+ * - Spletni vmesnik z dvema oknoma, WiFi skenerjem, Excel CSV izvozom in Backup/Restore
  */
 
 #include <WiFi.h>
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <ESPmDNS.h>
-#include <LittleFS.h>
+#include <Wire.h>
 #include <BLEDevice.h>
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <BLE2902.h>
 #include <time.h>
 #include <sys/time.h>
+#include <stdlib.h>
 #include <vector>
 
-// ---------------- BLE GATT UUIDs (must match KlicLink Android App) ----------------
+#if __has_include(<LittleFS.h>)
+  #include <LittleFS.h>
+  #define FS_IMPL LittleFS
+  #define FS_BEGIN() LittleFS.begin(true)
+#else
+  #include <SPIFFS.h>
+  #define FS_IMPL SPIFFS
+  #define FS_BEGIN() SPIFFS.begin(true)
+#endif
+
+// ---------------- BLE GATT UUID (enako kot Android KlicLink) ----------------
 #define SERVICE_UUID        "4fafc201-1fb5-459e-8fcc-c5c9c331914b"
 #define CHAR_CALL_UUID      "beb5483e-36e1-4688-b7f5-ea07361b26a8"
 #define CHAR_STATUS_UUID    "beb5483f-36e1-4688-b7f5-ea07361b26a8"
 #define CHAR_TIME_UUID      "beb54840-36e1-4688-b7f5-ea07361b26a8"
 
-// ---------------- Global Config & State ----------------
+// ---------------- Nastavitve naprave ----------------
 struct AppConfig {
   String wifiSsid = "";
   String wifiPass = "";
   String deviceName = "KlicLink-ESP32C3";
-  String theme = "dark";          // "dark" | "light"
-  String accent = "#22d3ee";      // hex color
-  String fontSize = "normal";     // "compact" | "normal" | "large"
-  String csvDelim = ";";          // ";" | ","
+  String hostname = "kliclink";                  // http://kliclink.local
+  String tzPosix = "CET-1CEST,M3.5.0,M10.5.0/3"; // Slovenija (zimski/letni čas)
+  String theme = "dark";
+  String accent = "#22d3ee";
+  String fontSize = "normal";
+  String csvDelim = ";";
   int refreshMs = 2000;
-  int tzOffsetHours = 1;          // CET default (+1; DST +2 adjustable)
+  // Mali OLED zaslon (SSD1306 I2C)
+  String oledMode = "72x40";                     // "72x40" | "128x64" | "off"
+  int oledSda = 5;                               // Pogosto GPIO 5 na C3 0.42" OLED (ali 8)
+  int oledScl = 6;                               // Pogosto GPIO 6 na C3 0.42" OLED (ali 9)
+  int oledAddr = 0x3C;
 };
 
 struct CallRecord {
@@ -47,7 +64,7 @@ struct CallRecord {
   String datetime;
   String number;
   String name;
-  String type;        // "incoming" | "missed" | "outgoing"
+  String type;
   int duration;
   bool calledBack;
   String calledBackAt;
@@ -58,19 +75,278 @@ WebServer server(80);
 DNSServer dnsServer;
 bool apMode = false;
 bool bleClientConnected = false;
+bool oledReady = false;
+String lastCallerBanner = "";
+unsigned long lastOledRefreshMs = 0;
 
 BLECharacteristic* pCallChar = nullptr;
 BLECharacteristic* pStatusChar = nullptr;
 BLECharacteristic* pTimeChar = nullptr;
 
-// Thread-safe BLE RX buffer processed in loop()
 portMUX_TYPE bleMux = portMUX_INITIALIZER_UNLOCKED;
 String bleStreamBuffer = "";
 std::vector<String> pendingPackets;
 volatile long long pendingTimeSync = 0;
 unsigned long lastStatusNotifyMs = 0;
 
-// ---------------- Utility Helpers ----------------
+// ---------------- Vgrajen lahek 5x7 SSD1306 I2C gonilnik ----------------
+static uint8_t oledBuf[128 * 8];
+
+static const uint8_t FONT5X7[][5] PROGMEM = {
+  {0x00,0x00,0x00,0x00,0x00}, // ' ' 32
+  {0x00,0x00,0x5F,0x00,0x00}, // '!' 33
+  {0x00,0x07,0x00,0x07,0x00}, // '"' 34
+  {0x14,0x7F,0x14,0x7F,0x14}, // '#' 35
+  {0x24,0x2A,0x7F,0x2A,0x12}, // '$' 36
+  {0x23,0x13,0x08,0x64,0x62}, // '%' 37
+  {0x36,0x49,0x55,0x22,0x50}, // '&' 38
+  {0x00,0x05,0x03,0x00,0x00}, // ''' 39
+  {0x00,0x1C,0x22,0x41,0x00}, // '(' 40
+  {0x00,0x41,0x22,0x1C,0x00}, // ')' 41
+  {0x08,0x2A,0x1C,0x2A,0x08}, // '*' 42
+  {0x08,0x08,0x3E,0x08,0x08}, // '+' 43
+  {0x00,0x50,0x30,0x00,0x00}, // ',' 44
+  {0x08,0x08,0x08,0x08,0x08}, // '-' 45
+  {0x00,0x60,0x60,0x00,0x00}, // '.' 46
+  {0x20,0x10,0x08,0x04,0x02}, // '/' 47
+  {0x3E,0x51,0x49,0x45,0x3E}, // '0' 48
+  {0x00,0x42,0x7F,0x40,0x00}, // '1' 49
+  {0x42,0x61,0x51,0x49,0x46}, // '2' 50
+  {0x21,0x41,0x45,0x4B,0x31}, // '3' 51
+  {0x18,0x14,0x12,0x7F,0x10}, // '4' 52
+  {0x27,0x45,0x45,0x45,0x39}, // '5' 53
+  {0x3C,0x4A,0x49,0x49,0x30}, // '6' 54
+  {0x01,0x71,0x09,0x05,0x03}, // '7' 55
+  {0x36,0x49,0x49,0x49,0x36}, // '8' 56
+  {0x06,0x49,0x49,0x29,0x1E}, // '9' 57
+  {0x00,0x36,0x36,0x00,0x00}, // ':' 58
+  {0x00,0x56,0x36,0x00,0x00}, // ';' 59
+  {0x08,0x14,0x22,0x41,0x00}, // '<' 60
+  {0x14,0x14,0x14,0x14,0x14}, // '=' 61
+  {0x00,0x41,0x22,0x14,0x08}, // '>' 62
+  {0x02,0x01,0x51,0x09,0x06}, // '?' 63
+  {0x32,0x49,0x79,0x41,0x3E}, // '@' 64
+  {0x7E,0x11,0x11,0x11,0x7E}, // 'A' 65
+  {0x7F,0x49,0x49,0x49,0x36}, // 'B' 66
+  {0x3E,0x41,0x41,0x41,0x22}, // 'C' 67
+  {0x7F,0x41,0x41,0x22,0x1C}, // 'D' 68
+  {0x7F,0x49,0x49,0x49,0x41}, // 'E' 69
+  {0x7F,0x09,0x09,0x09,0x01}, // 'F' 70
+  {0x3E,0x41,0x49,0x49,0x7A}, // 'G' 71
+  {0x7F,0x08,0x08,0x08,0x7F}, // 'H' 72
+  {0x00,0x41,0x7F,0x41,0x00}, // 'I' 73
+  {0x20,0x40,0x41,0x3F,0x01}, // 'J' 74
+  {0x7F,0x08,0x14,0x22,0x41}, // 'K' 75
+  {0x7F,0x40,0x40,0x40,0x40}, // 'L' 76
+  {0x7F,0x02,0x0C,0x02,0x7F}, // 'M' 77
+  {0x7F,0x04,0x08,0x10,0x7F}, // 'N' 78
+  {0x3E,0x41,0x41,0x41,0x3E}, // 'O' 79
+  {0x7F,0x09,0x09,0x09,0x06}, // 'P' 80
+  {0x3E,0x41,0x51,0x21,0x5E}, // 'Q' 81
+  {0x7F,0x09,0x19,0x29,0x46}, // 'R' 82
+  {0x46,0x49,0x49,0x49,0x31}, // 'S' 83
+  {0x01,0x01,0x7F,0x01,0x01}, // 'T' 84
+  {0x3F,0x40,0x40,0x40,0x3F}, // 'U' 85
+  {0x1F,0x20,0x40,0x20,0x1F}, // 'V' 86
+  {0x3F,0x40,0x38,0x40,0x3F}, // 'W' 87
+  {0x63,0x14,0x08,0x14,0x63}, // 'X' 88
+  {0x07,0x08,0x70,0x08,0x07}, // 'Y' 89
+  {0x61,0x51,0x49,0x45,0x43}, // 'Z' 90
+  {0x00,0x7F,0x41,0x41,0x00}, // '[' 91
+  {0x02,0x04,0x08,0x10,0x20}, // '\' 92
+  {0x00,0x41,0x41,0x7F,0x00}, // ']' 93
+  {0x04,0x02,0x01,0x02,0x04}, // '^' 94
+  {0x40,0x40,0x40,0x40,0x40}, // '_' 95
+  {0x00,0x01,0x02,0x04,0x00}, // '`' 96
+  {0x20,0x54,0x54,0x54,0x78}, // 'a' 97
+  {0x7F,0x48,0x44,0x44,0x38}, // 'b' 98
+  {0x38,0x44,0x44,0x44,0x20}, // 'c' 99
+  {0x38,0x44,0x44,0x48,0x7F}, // 'd' 100
+  {0x38,0x54,0x54,0x54,0x18}, // 'e' 101
+  {0x08,0x7E,0x09,0x01,0x02}, // 'f' 102
+  {0x0C,0x52,0x52,0x52,0x3E}, // 'g' 103
+  {0x7F,0x08,0x04,0x04,0x78}, // 'h' 104
+  {0x00,0x44,0x7D,0x40,0x00}, // 'i' 105
+  {0x20,0x40,0x44,0x3D,0x00}, // 'j' 106
+  {0x7F,0x10,0x28,0x44,0x00}, // 'k' 107
+  {0x00,0x41,0x7F,0x40,0x00}, // 'l' 108
+  {0x7C,0x04,0x18,0x04,0x78}, // 'm' 109
+  {0x7C,0x08,0x04,0x04,0x78}, // 'n' 110
+  {0x38,0x44,0x44,0x44,0x38}, // 'o' 111
+  {0x7C,0x14,0x14,0x14,0x08}, // 'p' 112
+  {0x08,0x14,0x14,0x18,0x7C}, // 'q' 113
+  {0x7C,0x08,0x04,0x04,0x08}, // 'r' 114
+  {0x48,0x54,0x54,0x54,0x20}, // 's' 115
+  {0x04,0x3F,0x44,0x40,0x20}, // 't' 116
+  {0x3C,0x40,0x40,0x20,0x7C}, // 'u' 117
+  {0x1C,0x20,0x40,0x20,0x1C}, // 'v' 118
+  {0x3C,0x40,0x30,0x40,0x3C}, // 'w' 119
+  {0x44,0x28,0x10,0x28,0x44}, // 'x' 120
+  {0x0C,0x50,0x50,0x50,0x3C}, // 'y' 121
+  {0x44,0x64,0x54,0x4C,0x44}  // 'z' 122
+};
+
+void oledCmd(uint8_t c) {
+  Wire.beginTransmission(cfg.oledAddr);
+  Wire.write(0x00);
+  Wire.write(c);
+  Wire.endTransmission();
+}
+
+void oledClear() {
+  memset(oledBuf, 0, sizeof(oledBuf));
+}
+
+void oledDrawTextLine(int page, int xStart, const String& text) {
+  if (page < 0 || page > 7) return;
+  int x = xStart;
+  for (size_t i = 0; i < text.length() && x < 123; i++) {
+    char c = text[i];
+    if (c < 32 || c > 122) c = '?';
+    int idx = c - 32;
+    for (int col = 0; col < 5 && x < 128; col++) {
+      oledBuf[page * 128 + x++] = pgm_read_byte(&FONT5X7[idx][col]);
+    }
+    if (x < 128) oledBuf[page * 128 + x++] = 0x00;
+  }
+}
+
+void oledFlush() {
+  if (!oledReady || cfg.oledMode == "off") return;
+  if (cfg.oledMode == "72x40") {
+    // 0.42" OLED (72x40) na SSD1306: stolpci 28..99, strani 3..7 (5 vrstic po 8px)
+    for (uint8_t p = 0; p < 5; p++) {
+      oledCmd(0xB0 + p + 3);
+      oledCmd(0x00 + (28 & 0x0F));
+      oledCmd(0x10 + ((28 >> 4) & 0x0F));
+      for (int off = 0; off < 72; off += 16) {
+        Wire.beginTransmission(cfg.oledAddr);
+        Wire.write(0x40);
+        int chunk = min(16, 72 - off);
+        for (int k = 0; k < chunk; k++) {
+          Wire.write(oledBuf[p * 128 + off + k]);
+        }
+        Wire.endTransmission();
+      }
+    }
+  } else {
+    // Standardni 0.96" OLED (128x64)
+    for (uint8_t p = 0; p < 8; p++) {
+      oledCmd(0xB0 + p);
+      oledCmd(0x00);
+      oledCmd(0x10);
+      for (int off = 0; off < 128; off += 16) {
+        Wire.beginTransmission(cfg.oledAddr);
+        Wire.write(0x40);
+        for (int k = 0; k < 16; k++) {
+          Wire.write(oledBuf[p * 128 + off + k]);
+        }
+        Wire.endTransmission();
+      }
+    }
+  }
+}
+
+bool probeOledPins(int sda, int scl) {
+  Wire.end();
+  Wire.begin(sda, scl);
+  Wire.setClock(400000);
+  Wire.beginTransmission(cfg.oledAddr);
+  return Wire.endTransmission() == 0;
+}
+
+void initOled() {
+  if (cfg.oledMode == "off") {
+    oledReady = false;
+    return;
+  }
+  if (!probeOledPins(cfg.oledSda, cfg.oledScl)) {
+    // Samodejni poskus še pogostih ESP32-C3 OLED pinov (8/9)
+    if (cfg.oledSda != 8 && probeOledPins(8, 9)) {
+      cfg.oledSda = 8;
+      cfg.oledScl = 9;
+    } else {
+      oledReady = false;
+      Serial.println("[OLED] Zaslon ni najden na I2C");
+      return;
+    }
+  }
+  const uint8_t initSeq[] = {
+    0xAE, 0xD5, 0x80, 0xA8, 0x3F, 0xD3, 0x00, 0x40,
+    0x8D, 0x14, 0x20, 0x02, 0xA1, 0xC8, 0xDA, 0x12,
+    0x81, 0xCF, 0xD9, 0xF1, 0xDB, 0x40, 0xA4, 0xA6, 0xAF
+  };
+  for (uint8_t cmd : initSeq) oledCmd(cmd);
+  oledReady = true;
+  oledClear();
+  oledDrawTextLine(0, 0, "KlicLink C3");
+  oledDrawTextLine(1, 0, "Zagon...");
+  oledFlush();
+  Serial.printf("[OLED] SSD1306 pripravljen (%s, SDA=%d, SCL=%d)\n",
+                cfg.oledMode.c_str(), cfg.oledSda, cfg.oledScl);
+}
+
+// ---------------- Časovni pas in zimski/letni čas (DST) ----------------
+void applyTimezone() {
+  setenv("TZ", cfg.tzPosix.c_str(), 1);
+  tzset();
+}
+
+String formatEpochDate(long long ts) {
+  applyTimezone();
+  time_t t = (time_t)ts;
+  struct tm tmInfo;
+  localtime_r(&t, &tmInfo);
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%04d-%02d-%02d", tmInfo.tm_year + 1900, tmInfo.tm_mon + 1, tmInfo.tm_mday);
+  return String(buf);
+}
+
+String formatEpochDateTime(long long ts) {
+  applyTimezone();
+  time_t t = (time_t)ts;
+  struct tm tmInfo;
+  localtime_r(&t, &tmInfo);
+  char buf[24];
+  snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d",
+           tmInfo.tm_year + 1900, tmInfo.tm_mon + 1, tmInfo.tm_mday,
+           tmInfo.tm_hour, tmInfo.tm_min, tmInfo.tm_sec);
+  return String(buf);
+}
+
+String currentTimeShort() {
+  time_t now = time(nullptr);
+  if (now < 1700000000) return "--:--";
+  applyTimezone();
+  struct tm tmInfo;
+  localtime_r(&now, &tmInfo);
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%02d:%02d", tmInfo.tm_hour, tmInfo.tm_min);
+  return String(buf);
+}
+
+String currentDstLabel() {
+  time_t now = time(nullptr);
+  if (now < 1700000000) return "Cakam cas";
+  applyTimezone();
+  struct tm tmInfo;
+  localtime_r(&now, &tmInfo);
+  return (tmInfo.tm_isdst > 0) ? "Letni cas (DST)" : "Zimski cas";
+}
+
+String currentDateStr() {
+  time_t now = time(nullptr);
+  if (now < 1700000000) return "1970-01-01";
+  return formatEpochDate((long long)now);
+}
+
+String currentDateTimeStr() {
+  time_t now = time(nullptr);
+  if (now < 1700000000) return "neznan cas";
+  return formatEpochDateTime((long long)now);
+}
+
+// ---------------- JSON & CSV pomočniki ----------------
 String jsonEscape(const String& s) {
   String out = "";
   out.reserve(s.length() + 8);
@@ -79,8 +355,7 @@ String jsonEscape(const String& s) {
     if (c == '"') out += "\\\"";
     else if (c == '\\') out += "\\\\";
     else if (c == '\n') out += "\\n";
-    else if (c == '\r') {}
-    else if (c == '\t') out += " ";
+    else if (c == '\r' || c == '\t') {}
     else out += c;
   }
   return out;
@@ -112,11 +387,8 @@ String extractJsonStr(const String& json, const String& key) {
       if (c == '\\' && p + 1 < (int)json.length()) {
         p++;
         val += json[p];
-      } else if (c == '"') {
-        break;
-      } else {
-        val += c;
-      }
+      } else if (c == '"') break;
+      else val += c;
       p++;
     }
     return val;
@@ -131,118 +403,88 @@ String extractJsonStr(const String& json, const String& key) {
 
 long long extractJsonLong(const String& json, const String& key, long long defVal = 0) {
   String s = extractJsonStr(json, key);
-  if (s.length() == 0) return defVal;
-  return atoll(s.c_str());
+  return s.length() ? atoll(s.c_str()) : defVal;
 }
 
-String formatEpochDate(long long ts) {
-  time_t t = (time_t)(ts + cfg.tzOffsetHours * 3600LL);
-  struct tm tmInfo;
-  gmtime_r(&t, &tmInfo);
-  char buf[16];
-  snprintf(buf, sizeof(buf), "%04d-%02d-%02d", tmInfo.tm_year + 1900, tmInfo.tm_mon + 1, tmInfo.tm_mday);
-  return String(buf);
-}
-
-String formatEpochDateTime(long long ts) {
-  time_t t = (time_t)(ts + cfg.tzOffsetHours * 3600LL);
-  struct tm tmInfo;
-  gmtime_r(&t, &tmInfo);
-  char buf[24];
-  snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d",
-           tmInfo.tm_year + 1900, tmInfo.tm_mon + 1, tmInfo.tm_mday,
-           tmInfo.tm_hour, tmInfo.tm_min, tmInfo.tm_sec);
-  return String(buf);
-}
-
-String currentDateStr() {
-  time_t now = time(nullptr);
-  if (now < 1700000000) return "1970-01-01";
-  return formatEpochDate((long long)now);
-}
-
-String currentDateTimeStr() {
-  time_t now = time(nullptr);
-  if (now < 1700000000) return "neznan cas";
-  return formatEpochDateTime((long long)now);
-}
-
-// ---------------- Config Persistence (/config.json) ----------------
+// ---------------- Konfiguracija (/config.json) ----------------
 void saveConfig() {
-  File f = LittleFS.open("/config.json", "w");
+  File f = FS_IMPL.open("/config.json", "w");
   if (!f) return;
   String j = "{";
   j += "\"wifiSsid\":\"" + jsonEscape(cfg.wifiSsid) + "\",";
   j += "\"wifiPass\":\"" + jsonEscape(cfg.wifiPass) + "\",";
   j += "\"deviceName\":\"" + jsonEscape(cfg.deviceName) + "\",";
+  j += "\"hostname\":\"" + jsonEscape(cfg.hostname) + "\",";
+  j += "\"tzPosix\":\"" + jsonEscape(cfg.tzPosix) + "\",";
   j += "\"theme\":\"" + jsonEscape(cfg.theme) + "\",";
   j += "\"accent\":\"" + jsonEscape(cfg.accent) + "\",";
   j += "\"fontSize\":\"" + jsonEscape(cfg.fontSize) + "\",";
   j += "\"csvDelim\":\"" + jsonEscape(cfg.csvDelim) + "\",";
   j += "\"refreshMs\":" + String(cfg.refreshMs) + ",";
-  j += "\"tzOffsetHours\":" + String(cfg.tzOffsetHours);
+  j += "\"oledMode\":\"" + jsonEscape(cfg.oledMode) + "\",";
+  j += "\"oledSda\":" + String(cfg.oledSda) + ",";
+  j += "\"oledScl\":" + String(cfg.oledScl);
   j += "}";
   f.print(j);
   f.close();
 }
 
 void loadConfig() {
-  if (!LittleFS.exists("/config.json")) {
+  if (!FS_IMPL.exists("/config.json")) {
     saveConfig();
     return;
   }
-  File f = LittleFS.open("/config.json", "r");
+  File f = FS_IMPL.open("/config.json", "r");
   if (!f) return;
   String raw = f.readString();
   f.close();
 
   String s;
-  s = extractJsonStr(raw, "wifiSsid"); if (s.length() > 0 || raw.indexOf("\"wifiSsid\"") >= 0) cfg.wifiSsid = s;
-  s = extractJsonStr(raw, "wifiPass"); if (s.length() > 0 || raw.indexOf("\"wifiPass\"") >= 0) cfg.wifiPass = s;
-  s = extractJsonStr(raw, "deviceName"); if (s.length() > 0) cfg.deviceName = s;
-  s = extractJsonStr(raw, "theme"); if (s.length() > 0) cfg.theme = s;
-  s = extractJsonStr(raw, "accent"); if (s.length() > 0) cfg.accent = s;
-  s = extractJsonStr(raw, "fontSize"); if (s.length() > 0) cfg.fontSize = s;
+  s = extractJsonStr(raw, "wifiSsid"); if (raw.indexOf("\"wifiSsid\"") >= 0) cfg.wifiSsid = s;
+  s = extractJsonStr(raw, "wifiPass"); if (raw.indexOf("\"wifiPass\"") >= 0) cfg.wifiPass = s;
+  s = extractJsonStr(raw, "deviceName"); if (s.length()) cfg.deviceName = s;
+  s = extractJsonStr(raw, "hostname"); if (s.length()) cfg.hostname = s;
+  s = extractJsonStr(raw, "tzPosix"); if (s.length()) cfg.tzPosix = s;
+  s = extractJsonStr(raw, "theme"); if (s.length()) cfg.theme = s;
+  s = extractJsonStr(raw, "accent"); if (s.length()) cfg.accent = s;
+  s = extractJsonStr(raw, "fontSize"); if (s.length()) cfg.fontSize = s;
   s = extractJsonStr(raw, "csvDelim"); if (s == ";" || s == ",") cfg.csvDelim = s;
   int r = (int)extractJsonLong(raw, "refreshMs", 2000);
   if (r >= 500 && r <= 30000) cfg.refreshMs = r;
-  cfg.tzOffsetHours = (int)extractJsonLong(raw, "tzOffsetHours", 1);
+  s = extractJsonStr(raw, "oledMode"); if (s.length()) cfg.oledMode = s;
+  cfg.oledSda = (int)extractJsonLong(raw, "oledSda", 5);
+  cfg.oledScl = (int)extractJsonLong(raw, "oledScl", 6);
+  applyTimezone();
 }
 
-// ---------------- Daily CSV Storage (/logs/YYYY-MM-DD.csv) ----------------
+// ---------------- Dnevna CSV baza (/logs/YYYY-MM-DD.csv) ----------------
 String logPathForDate(const String& dateStr) {
   return "/logs/" + dateStr + ".csv";
 }
 
 void ensureLogsDir() {
-  if (!LittleFS.exists("/logs")) {
-    LittleFS.mkdir("/logs");
+  if (!FS_IMPL.exists("/logs")) {
+    FS_IMPL.mkdir("/logs");
   }
 }
 
 std::vector<CallRecord> readCallsForDate(const String& dateStr) {
   std::vector<CallRecord> list;
   String path = logPathForDate(dateStr);
-  if (!LittleFS.exists(path)) return list;
-
-  File f = LittleFS.open(path, "r");
+  if (!FS_IMPL.exists(path)) return list;
+  File f = FS_IMPL.open(path, "r");
   if (!f) return list;
 
   bool firstLine = true;
   while (f.available()) {
     String line = f.readStringUntil('\n');
     line.trim();
-    if (line.length() == 0) continue;
-    if (firstLine && line.startsWith("id;")) {
-      firstLine = false;
-      continue;
-    }
+    if (!line.length()) continue;
+    if (firstLine && line.startsWith("id;")) { firstLine = false; continue; }
     firstLine = false;
 
-    // Parse 9 semicolon-separated columns
     String cols[9];
-    int colIdx = 0;
-    int start = 0;
+    int colIdx = 0, start = 0;
     for (int i = 0; i <= (int)line.length() && colIdx < 9; i++) {
       if (i == (int)line.length() || line[i] == ';') {
         cols[colIdx++] = line.substring(start, i);
@@ -269,21 +511,15 @@ std::vector<CallRecord> readCallsForDate(const String& dateStr) {
 
 bool writeCallsForDate(const String& dateStr, const std::vector<CallRecord>& list) {
   ensureLogsDir();
-  String path = logPathForDate(dateStr);
-  File f = LittleFS.open(path, "w");
+  File f = FS_IMPL.open(logPathForDate(dateStr), "w");
   if (!f) return false;
   f.println("id;timestamp;datetime;number;name;type;duration;called_back;called_back_at");
   for (const auto& r : list) {
-    String row = sanitizeCsvField(r.id) + ";" +
-                 String((long long)r.timestamp) + ";" +
-                 sanitizeCsvField(r.datetime) + ";" +
-                 sanitizeCsvField(r.number) + ";" +
-                 sanitizeCsvField(r.name) + ";" +
-                 sanitizeCsvField(r.type) + ";" +
-                 String(r.duration) + ";" +
-                 (r.calledBack ? "1" : "0") + ";" +
-                 sanitizeCsvField(r.calledBackAt);
-    f.println(row);
+    f.println(sanitizeCsvField(r.id) + ";" + String((long long)r.timestamp) + ";" +
+              sanitizeCsvField(r.datetime) + ";" + sanitizeCsvField(r.number) + ";" +
+              sanitizeCsvField(r.name) + ";" + sanitizeCsvField(r.type) + ";" +
+              String(r.duration) + ";" + (r.calledBack ? "1" : "0") + ";" +
+              sanitizeCsvField(r.calledBackAt));
   }
   f.close();
   return true;
@@ -296,35 +532,22 @@ void upsertCallFromJson(const String& json) {
   String type = extractJsonStr(json, "type");
   long long ts = extractJsonLong(json, "ts", 0);
   int dur = (int)extractJsonLong(json, "dur", 0);
-
-  if (num.length() == 0) return;
+  if (!num.length()) return;
   if (ts <= 0) ts = (long long)time(nullptr);
-  if (id.length() == 0) id = String(ts) + "_" + num;
-  if (name.length() == 0) name = "Neznan";
-  if (type.length() == 0) type = "incoming";
+  if (!id.length()) id = String(ts) + "_" + num;
+  if (!name.length()) name = "Neznan";
+  if (!type.length()) type = "incoming";
 
   String dateStr = (ts > 1700000000) ? formatEpochDate(ts) : currentDateStr();
   String dtStr = (ts > 1700000000) ? formatEpochDateTime(ts) : currentDateTimeStr();
 
   auto list = readCallsForDate(dateStr);
-  for (const auto& existing : list) {
-    if (existing.id == id) return; // Already stored
-  }
+  for (const auto& e : list) if (e.id == id) return;
 
-  CallRecord rec;
-  rec.id = id;
-  rec.timestamp = ts;
-  rec.datetime = dtStr;
-  rec.number = num;
-  rec.name = name;
-  rec.type = type;
-  rec.duration = dur;
-  rec.calledBack = false;
-  rec.calledBackAt = "";
+  CallRecord rec{id, ts, dtStr, num, name, type, dur, false, ""};
   list.push_back(rec);
-
   writeCallsForDate(dateStr, list);
-  Serial.printf("[DB] Saved call %s (%s) to %s\n", num.c_str(), type.c_str(), dateStr.c_str());
+  lastCallerBanner = num;
 }
 
 bool toggleCallBackStatus(const String& dateStr, const String& id, bool done) {
@@ -338,55 +561,79 @@ bool toggleCallBackStatus(const String& dateStr, const String& id, bool done) {
       break;
     }
   }
-  if (!found) return false;
-  return writeCallsForDate(dateStr, list);
+  return found && writeCallsForDate(dateStr, list);
 }
 
-// ---------------- BLE Status Notify ----------------
+// ---------------- Osvežitev OLED zaslona ----------------
+void updateOledDisplay() {
+  if (!oledReady || cfg.oledMode == "off") return;
+  auto todayCalls = readCallsForDate(currentDateStr());
+  int pending = 0, done = 0;
+  for (const auto& c : todayCalls) {
+    if (c.calledBack) done++; else pending++;
+  }
+
+  String ip = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+  String dns = cfg.hostname + ".local";
+  String bleTxt = bleClientConnected ? "BLE:OK " : "BLE:-- ";
+
+  oledClear();
+  if (cfg.oledMode == "72x40") {
+    // 72x40 = ~12 znakov na vrstico, 5 vrstic
+    oledDrawTextLine(0, 0, bleTxt + currentTimeShort());
+    oledDrawTextLine(1, 0, apMode ? "AP:Setup" : ("W:" + WiFi.SSID().substring(0, 10)));
+    oledDrawTextLine(2, 0, ip.substring(0, 12));
+    oledDrawTextLine(3, 0, dns.substring(0, 12));
+    oledDrawTextLine(4, 0, "C:" + String(pending) + " OK:" + String(done));
+  } else {
+    // 128x64 = ~21 znakov na vrstico, 8 vrstic
+    oledDrawTextLine(0, 0, "KlicLink   " + currentTimeShort());
+    oledDrawTextLine(1, 0, bleClientConnected ? "BLE: Povezano" : "BLE: Caka telefon");
+    oledDrawTextLine(2, 0, apMode ? "WiFi: AP KlicLink-Setup" : ("WiFi: " + WiFi.SSID()));
+    oledDrawTextLine(3, 0, "IP:  " + ip);
+    oledDrawTextLine(4, 0, "DNS: " + dns);
+    oledDrawTextLine(5, 0, "Cas: " + currentDstLabel());
+    oledDrawTextLine(6, 0, "Za klic: " + String(pending) + " | OK: " + String(done));
+    if (lastCallerBanner.length()) oledDrawTextLine(7, 0, "Zadnji: " + lastCallerBanner);
+  }
+  oledFlush();
+}
+
+// ---------------- BLE status & povratni klici ----------------
 void notifyBleStatus() {
   if (!pStatusChar) return;
   auto todayCalls = readCallsForDate(currentDateStr());
   int pending = 0, done = 0;
-  for (const auto& c : todayCalls) {
-    if (c.calledBack) done++;
-    else pending++;
-  }
+  for (const auto& c : todayCalls) { if (c.calledBack) done++; else pending++; }
   String ip = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
-  String payload = "{\"ip\":\"" + ip + "\",\"ap\":" + (apMode ? "true" : "false") +
+  String dns = cfg.hostname + ".local";
+  String payload = "{\"ip\":\"" + ip + "\",\"dns\":\"" + jsonEscape(dns) +
+                   "\",\"ap\":" + (apMode ? "true" : "false") +
                    ",\"ssid\":\"" + jsonEscape(apMode ? "KlicLink-Setup" : WiFi.SSID()) +
                    "\",\"pending\":" + String(pending) + ",\"done\":" + String(done) + "}";
   pStatusChar->setValue(payload.c_str());
-  if (bleClientConnected) {
-    pStatusChar->notify();
-  }
+  if (bleClientConnected) pStatusChar->notify();
 }
 
-// ---------------- BLE Callbacks ----------------
 class ServerCallbacks : public BLEServerCallbacks {
-  void onConnect(BLEServer* pServer) override {
-    bleClientConnected = true;
-    Serial.println("[BLE] Android connected");
-  }
-  void onDisconnect(BLEServer* pServer) override {
+  void onConnect(BLEServer*) override { bleClientConnected = true; }
+  void onDisconnect(BLEServer* s) override {
     bleClientConnected = false;
-    Serial.println("[BLE] Android disconnected, restarting advertising");
-    pServer->getAdvertising()->start();
+    s->getAdvertising()->start();
   }
 };
 
 class CallWriteCallbacks : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic* pChar) override {
     String chunk = String(pChar->getValue().c_str());
-    if (chunk.length() == 0) return;
-
+    if (!chunk.length()) return;
     portENTER_CRITICAL(&bleMux);
     bleStreamBuffer += chunk;
-    // Support both newline-delimited JSON and single complete JSON object
     int nlIdx = bleStreamBuffer.indexOf('\n');
     while (nlIdx >= 0) {
       String pkt = bleStreamBuffer.substring(0, nlIdx);
       pkt.trim();
-      if (pkt.length() > 0) pendingPackets.push_back(pkt);
+      if (pkt.length()) pendingPackets.push_back(pkt);
       bleStreamBuffer = bleStreamBuffer.substring(nlIdx + 1);
       nlIdx = bleStreamBuffer.indexOf('\n');
     }
@@ -400,11 +647,8 @@ class CallWriteCallbacks : public BLECharacteristicCallbacks {
 
 class TimeWriteCallbacks : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic* pChar) override {
-    String val = String(pChar->getValue().c_str());
-    long long epoch = atoll(val.c_str());
-    if (epoch > 1700000000) {
-      pendingTimeSync = epoch;
-    }
+    long long epoch = atoll(String(pChar->getValue().c_str()).c_str());
+    if (epoch > 1700000000) pendingTimeSync = epoch;
   }
 };
 
@@ -413,137 +657,95 @@ void setupBle() {
   BLEDevice::setMTU(512);
   BLEServer* pServer = BLEDevice::createServer();
   pServer->setCallbacks(new ServerCallbacks());
-
   BLEService* pService = pServer->createService(SERVICE_UUID);
-
   pCallChar = pService->createCharacteristic(
-    CHAR_CALL_UUID,
-    BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR
-  );
+    CHAR_CALL_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
   pCallChar->setCallbacks(new CallWriteCallbacks());
-
   pStatusChar = pService->createCharacteristic(
-    CHAR_STATUS_UUID,
-    BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY
-  );
+    CHAR_STATUS_UUID, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
   pStatusChar->addDescriptor(new BLE2902());
-
   pTimeChar = pService->createCharacteristic(
-    CHAR_TIME_UUID,
-    BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR
-  );
+    CHAR_TIME_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
   pTimeChar->setCallbacks(new TimeWriteCallbacks());
-
   pService->start();
   BLEAdvertising* pAdv = BLEDevice::getAdvertising();
   pAdv->addServiceUUID(SERVICE_UUID);
   pAdv->setScanResponse(true);
-  pAdv->setMinPreferred(0x06);
   BLEDevice::startAdvertising();
   notifyBleStatus();
-  Serial.println("[BLE] Advertising started");
 }
 
-// ---------------- WiFi & Captive Portal ----------------
+// ---------------- WiFi, mDNS & Hostname ----------------
 void startApMode() {
   apMode = true;
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP("KlicLink-Setup");
   delay(200);
   dnsServer.start(53, "*", WiFi.softAPIP());
-  Serial.print("[WiFi] Setup AP started at ");
-  Serial.println(WiFi.softAPIP());
 }
 
 bool connectToSavedWifi() {
-  if (cfg.wifiSsid.length() == 0) return false;
+  if (!cfg.wifiSsid.length()) return false;
   apMode = false;
   dnsServer.stop();
   WiFi.mode(WIFI_STA);
+  WiFi.setHostname(cfg.hostname.c_str());
   WiFi.begin(cfg.wifiSsid.c_str(), cfg.wifiPass.c_str());
-  Serial.printf("[WiFi] Connecting to %s", cfg.wifiSsid.c_str());
   unsigned long start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < 12000) {
     delay(250);
-    Serial.print(".");
   }
-  Serial.println();
   if (WiFi.status() == WL_CONNECTED) {
-    Serial.print("[WiFi] Connected! IP: ");
-    Serial.println(WiFi.localIP());
-    configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-    MDNS.begin("kliclink");
+    applyTimezone();
+    configTime(0, 0, "pool.ntp.org", "time.nist.gov", "ntp1.arnes.si");
+    applyTimezone();
+    if (MDNS.begin(cfg.hostname.c_str())) {
+      MDNS.addService("http", "tcp", 80);
+    }
     return true;
   }
-  Serial.println("[WiFi] Connection failed, falling back to Setup AP");
   return false;
 }
 
-// ---------------- Web UI HTML (Two-Pane Real-Time Dashboard + Settings + Logs) ----------------
+// ---------------- Spletni vmesnik HTML ----------------
 const char INDEX_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 <html lang="sl">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>KlicLink ESP32-C3</title>
 <style>
-:root{
-  --bg:#0b1220;--card:#111b2e;--card2:#16233b;--text:#e6edf7;--muted:#8aa0bd;
-  --border:#223250;--accent:#22d3ee;--ok:#10b981;--warn:#f59e0b;--err:#f43f5e;
-  --done-row:#232833;--done-text:#7e8796;
-}
-body.light{
-  --bg:#f2f6fb;--card:#ffffff;--card2:#f8fafc;--text:#0f172a;--muted:#64748b;
-  --border:#dbe3ef;--accent:#0284c7;--ok:#059669;--warn:#d97706;--err:#e11d48;
-  --done-row:#e5e7eb;--done-text:#6b7280;
-}
-*{box-sizing:border-box}
-body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);font-size:14px}
+:root{--bg:#0b1220;--card:#111b2e;--card2:#16233b;--text:#e6edf7;--muted:#8aa0bd;--border:#223250;--accent:#22d3ee;--ok:#10b981;--warn:#f59e0b;--err:#f43f5e;--done-row:#232833;--done-text:#7e8796}
+body.light{--bg:#f2f6fb;--card:#fff;--card2:#f8fafc;--text:#0f172a;--muted:#64748b;--border:#dbe3ef;--accent:#0284c7;--ok:#059669;--warn:#d97706;--err:#e11d48;--done-row:#e5e7eb;--done-text:#6b7280}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);font-size:14px}
 body.compact{font-size:12px}body.large{font-size:16px}
 header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:14px 20px;background:var(--card);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:10}
-.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:18px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:18px}.sub{font-size:12px;color:var(--muted);font-weight:500}
 .dot{width:10px;height:10px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok)}
 .nav{display:flex;gap:8px;flex-wrap:wrap}
-.btn{background:var(--card2);color:var(--text);border:1px solid var(--border);padding:8px 13px;border-radius:10px;cursor:pointer;font-weight:600;font-size:13px;transition:.15s}
-.btn:hover{border-color:var(--accent)}
-.btn.primary{background:var(--accent);color:#04121d;border-color:var(--accent)}
-.btn.danger{border-color:var(--err);color:var(--err)}
+.btn{background:var(--card2);color:var(--text);border:1px solid var(--border);padding:8px 13px;border-radius:10px;cursor:pointer;font-weight:600;font-size:13px}
+.btn.primary{background:var(--accent);color:#04121d;border-color:var(--accent)}.btn.danger{border-color:var(--err);color:var(--err)}
 .toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 20px;background:var(--card2);border-bottom:1px solid var(--border)}
 input,select{background:var(--bg);color:var(--text);border:1px solid var(--border);padding:8px 10px;border-radius:8px;font-size:13px}
-.split{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:16px 20px}
-@media(max-width:960px){.split{grid-template-columns:1fr}}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:16px 20px}@media(max-width:960px){.split{grid-template-columns:1fr}}
 .pane{background:var(--card);border:1px solid var(--border);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;min-height:420px}
 .pane-head{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--border);background:var(--card2)}
 .pane-title{font-weight:700;font-size:15px;display:flex;align-items:center;gap:8px}
-.badge{padding:2px 9px;border-radius:999px;font-size:12px;font-weight:700;background:var(--border)}
-.badge.todo{background:rgba(245,158,11,.2);color:var(--warn)}
-.badge.done{background:rgba(16,185,129,.2);color:var(--ok)}
-.table-wrap{overflow:auto;flex:1}
-table{width:100%;border-collapse:collapse}
+.badge{padding:2px 9px;border-radius:999px;font-size:12px;font-weight:700}.badge.todo{background:rgba(245,158,11,.2);color:var(--warn)}.badge.done{background:rgba(16,185,129,.2);color:var(--ok)}
+.table-wrap{overflow:auto;flex:1}table{width:100%;border-collapse:collapse}
 th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--border);white-space:nowrap}
-th{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);background:var(--card2);position:sticky;top:0}
-tr.done-row{background:var(--done-row)!important;color:var(--done-text)!important}
-tr.done-row a{color:var(--done-text)!important}
+th{font-size:11px;text-transform:uppercase;color:var(--muted);background:var(--card2);position:sticky;top:0}
+tr.done-row{background:var(--done-row)!important;color:var(--done-text)!important}tr.done-row a{color:var(--done-text)!important}
 .type-tag{padding:2px 7px;border-radius:6px;font-size:11px;font-weight:700}
-.t-missed{background:rgba(244,63,94,.18);color:var(--err)}
-.t-incoming{background:rgba(34,211,238,.18);color:var(--accent)}
-.t-outgoing{background:rgba(16,185,129,.18);color:var(--ok)}
-.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-.cb{width:18px;height:18px;accent-color:var(--accent);cursor:pointer}
-.section{display:none;padding:20px;max-width:980px;margin:0 auto}
-.section.active{display:block}
+.t-missed{background:rgba(244,63,94,.18);color:var(--err)}.t-incoming{background:rgba(34,211,238,.18);color:var(--accent)}.t-outgoing{background:rgba(16,185,129,.18);color:var(--ok)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}.cb{width:18px;height:18px;accent-color:var(--accent);cursor:pointer}
+.section{display:none;padding:20px;max-width:980px;margin:0 auto}.section.active{display:block}
 .card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px;margin-bottom:16px}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-@media(max-width:700px){.grid2{grid-template-columns:1fr}}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:700px){.grid2{grid-template-columns:1fr}}
 .wifi-item{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;cursor:pointer}
-.wifi-item:hover{border-color:var(--accent)}
-.empty{padding:36px;text-align:center;color:var(--muted)}
-a.tel{color:var(--accent);text-decoration:none;font-weight:600}
-</style>
-</head>
-<body>
+.empty{padding:36px;text-align:center;color:var(--muted)}a.tel{color:var(--accent);text-decoration:none;font-weight:600}
+</style></head><body>
 <header>
-  <div class="brand"><span class="dot"></span><span id="devTitle">KlicLink ESP32-C3</span></div>
+  <div><div class="brand"><span class="dot"></span><span id="devTitle">KlicLink ESP32-C3</span></div><div class="sub" id="netBanner">DNS: kliclink.local</div></div>
   <div class="nav">
     <button class="btn primary" onclick="showTab('board',this)">Pregled klicev</button>
     <button class="btn" onclick="showTab('logs',this)">CSV Logi</button>
@@ -551,278 +753,114 @@ a.tel{color:var(--accent);text-decoration:none;font-weight:600}
     <button class="btn" onclick="showTab('settings',this)">Nastavitve &amp; Backup</button>
   </div>
 </header>
-
 <div id="tab-board" class="section active" style="max-width:none;padding:0">
   <div class="toolbar">
     <label>Datum: <input type="date" id="datePick" onchange="loadCalls()"></label>
-    <input type="text" id="searchBox" placeholder="Išči številko ali ime..." oninput="renderTables()" style="min-width:220px">
+    <input type="text" id="searchBox" placeholder="Išči številko ali ime..." oninput="renderTables()" style="min-width:200px">
     <button class="btn primary" onclick="exportCsv()">Izvozi CSV (Excel)</button>
     <button class="btn" onclick="loadCalls()">Osveži</button>
-    <span id="statusInfo" style="margin-left:auto;color:var(--muted);font-size:12px">Povezano v realnem času</span>
+    <span id="statusInfo" style="margin-left:auto;color:var(--muted);font-size:12px">Realni čas</span>
   </div>
   <div class="split">
-    <div class="pane">
-      <div class="pane-head">
-        <div class="pane-title">Še potrebno poklicati <span id="todoCount" class="badge todo">0</span></div>
-        <span style="font-size:12px;color:var(--muted)">Označi kljukico po povratnem klicu</span>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th></th><th>Številka</th><th>Klicatelj</th><th>Vrsta</th><th>Čas</th><th>Trajanje</th></tr></thead>
-          <tbody id="todoBody"></tbody>
-        </table>
-      </div>
-    </div>
-    <div class="pane">
-      <div class="pane-head">
-        <div class="pane-title">Opravljeno (Poklicano nazaj) <span id="doneCount" class="badge done">0</span></div>
-        <span style="font-size:12px;color:var(--muted)">Obarvano sivo za preglednost</span>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th></th><th>Številka</th><th>Klicatelj</th><th>Vrsta</th><th>Čas</th><th>Poklicano ob</th></tr></thead>
-          <tbody id="doneBody"></tbody>
-        </table>
-      </div>
-    </div>
+    <div class="pane"><div class="pane-head"><div class="pane-title">Še potrebno poklicati <span id="todoCount" class="badge todo">0</span></div></div>
+      <div class="table-wrap"><table><thead><tr><th></th><th>Številka</th><th>Klicatelj</th><th>Vrsta</th><th>Čas</th><th>Trajanje</th></tr></thead><tbody id="todoBody"></tbody></table></div></div>
+    <div class="pane"><div class="pane-head"><div class="pane-title">Opravljeno (sivo) <span id="doneCount" class="badge done">0</span></div></div>
+      <div class="table-wrap"><table><thead><tr><th></th><th>Številka</th><th>Klicatelj</th><th>Vrsta</th><th>Čas</th><th>Poklicano ob</th></tr></thead><tbody id="doneBody"></tbody></table></div></div>
   </div>
 </div>
-
-<div id="tab-logs" class="section">
-  <div class="card">
-    <h3>Dnevne CSV datoteke na ESP32-C3 (LittleFS)</h3>
-    <p style="color:var(--muted)">Vsak dan se samodejno shrani v svojo CSV datoteko za analizo v Excelu.</p>
-    <div id="logsList"></div>
-  </div>
-</div>
-
-<div id="tab-wifi" class="section">
-  <div class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-      <h3 style="margin:0">Samodejna zaznava WiFi omrežij</h3>
-      <button class="btn primary" onclick="scanWifi()">Skeniraj omrežja</button>
-    </div>
-    <div id="wifiList"><div class="empty">Kliknite "Skeniraj omrežja" za iskanje...</div></div>
-    <div class="grid2" style="margin-top:14px">
-      <div><label>Izbrano omrežje (SSID)<br><input id="wifiSsid" style="width:100%"></label></div>
-      <div><label>Geslo omrežja<br><input id="wifiPass" type="password" style="width:100%"></label></div>
-    </div>
-    <div style="margin-top:12px">
-      <button class="btn primary" onclick="saveWifi()">Shrani in poveži WiFi</button>
-      <span id="wifiMsg" style="margin-left:10px;color:var(--accent)"></span>
-    </div>
-  </div>
-</div>
-
+<div id="tab-logs" class="section"><div class="card"><h3>Dnevne CSV datoteke na ESP32-C3</h3><div id="logsList"></div></div></div>
+<div id="tab-wifi" class="section"><div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px"><h3 style="margin:0">Samodejno skeniranje WiFi</h3><button class="btn primary" onclick="scanWifi()">Skeniraj</button></div>
+  <div id="wifiList"></div>
+  <div class="grid2" style="margin-top:12px"><div><label>SSID<br><input id="wifiSsid" style="width:100%"></label></div><div><label>Geslo<br><input id="wifiPass" type="password" style="width:100%"></label></div></div>
+  <div style="margin-top:12px"><button class="btn primary" onclick="saveWifi()">Shrani in poveži</button><span id="wifiMsg" style="margin-left:10px;color:var(--accent)"></span></div>
+</div></div>
 <div id="tab-settings" class="section">
-  <div class="card">
-    <h3>Nastavitve naprave in izgleda vmesnika</h3>
+  <div class="card"><h3>Naprava, DNS, Časovni pas (DST) in OLED zaslon</h3>
     <div class="grid2">
-      <div><label>Ime naprave (BLE &amp; mDNS)<br><input id="cfgName" style="width:100%"></label></div>
-      <div><label>Tema vmesnika<br><select id="cfgTheme" style="width:100%"><option value="dark">Temna (Dark)</option><option value="light">Svetla (Light)</option></select></label></div>
-      <div><label>Poudarjena barva<br><select id="cfgAccent" style="width:100%"><option value="#22d3ee">Cyan (#22d3ee)</option><option value="#10b981">Emerald (#10b981)</option><option value="#f59e0b">Amber (#f59e0b)</option><option value="#6366f1">Indigo (#6366f1)</option></select></label></div>
-      <div><label>Velikost pisave tabele<br><select id="cfgFont" style="width:100%"><option value="compact">Kompaktna</option><option value="normal">Normalna</option><option value="large">Velika</option></select></label></div>
-      <div><label>CSV ločilo za Excel<br><select id="cfgDelim" style="width:100%"><option value=";">Podpičje (;) - EU Excel</option><option value=",">Vejica (,)</option></select></label></div>
-      <div><label>Osveževanje (ms)<br><input id="cfgRefresh" type="number" min="500" max="30000" style="width:100%"></label></div>
-      <div><label>Časovni pas (UTC + ure)<br><input id="cfgTz" type="number" min="-12" max="14" style="width:100%"></label></div>
+      <div><label>BLE Ime naprave<br><input id="cfgName" style="width:100%"></label></div>
+      <div><label>DNS Hostname (.local)<br><input id="cfgHost" style="width:100%"></label></div>
+      <div><label>Časovni pas (samodejni zimski/letni čas)<br><select id="cfgTzPreset" onchange="if(this.value)document.getElementById('cfgTz').value=this.value" style="width:100%">
+        <option value="CET-1CEST,M3.5.0,M10.5.0/3">Slovenija / Srednja Evropa (CET/CEST DST)</option>
+        <option value="GMT0BST,M3.5.0/1,M10.5.0">Velika Britanija (GMT/BST DST)</option>
+        <option value="EET-2EEST,M3.5.0/3,M10.5.0/4">Vzhodna Evropa (EET/EEST DST)</option>
+        <option value="UTC0">UTC (brez premika ure)</option>
+        <option value="">Po meri (spodaj)</option>
+      </select></label></div>
+      <div><label>POSIX TZ pravilo<br><input id="cfgTz" style="width:100%" class="mono"></label></div>
+      <div><label>Mali OLED zaslon na C3<br><select id="cfgOled" style="width:100%"><option value="72x40">0.42" OLED (72x40 C3 mini)</option><option value="128x64">0.96" OLED (128x64)</option><option value="off">Izklopljen</option></select></label></div>
+      <div><label>OLED I2C Pini (SDA / SCL)<br><div style="display:flex;gap:8px"><input id="cfgSda" type="number" style="width:50%"><input id="cfgScl" type="number" style="width:50%"></div></label></div>
+      <div><label>Tema vmesnika<br><select id="cfgTheme" style="width:100%"><option value="dark">Temna</option><option value="light">Svetla</option></select></label></div>
+      <div><label>Barva poudarka<br><select id="cfgAccent" style="width:100%"><option value="#22d3ee">Cyan</option><option value="#10b981">Emerald</option><option value="#f59e0b">Amber</option><option value="#6366f1">Indigo</option></select></label></div>
+      <div><label>Pisava tabele<br><select id="cfgFont" style="width:100%"><option value="compact">Kompaktna</option><option value="normal">Normalna</option><option value="large">Velika</option></select></label></div>
+      <div><label>CSV ločilo<br><select id="cfgDelim" style="width:100%"><option value=";">Podpičje (;)</option><option value=",">Vejica (,)</option></select></label></div>
     </div>
-    <div style="margin-top:14px">
-      <button class="btn primary" onclick="saveSettings()">Shrani nastavitve</button>
-      <span id="cfgMsg" style="margin-left:10px;color:var(--ok)"></span>
-    </div>
+    <div style="margin-top:14px"><button class="btn primary" onclick="saveSettings()">Shrani nastavitve</button><span id="cfgMsg" style="margin-left:10px;color:var(--ok)"></span></div>
   </div>
-  <div class="card">
-    <h3>Varnostna kopija (Backup &amp; Restore)</h3>
-    <p style="color:var(--muted)">Izvozite ali obnovite vse nastavitve ESP32 naprave v JSON formatu.</p>
+  <div class="card"><h3>Backup &amp; Restore nastavitev</h3>
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
       <a class="btn primary" href="/api/backup" download="kliclink_backup.json" style="text-decoration:none">Prenesi Backup (.json)</a>
-      <input type="file" id="restoreFile" accept=".json">
-      <button class="btn" onclick="restoreBackup()">Obnovi iz datoteke</button>
+      <input type="file" id="restoreFile" accept=".json"><button class="btn" onclick="restoreBackup()">Obnovi</button>
     </div>
   </div>
 </div>
-
 <script>
-let allCalls=[];
-let timer=null;
-function todayISO(){const d=new Date();return d.toISOString().slice(0,10);}
+let allCalls=[],timer=null;
+function todayISO(){const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10);}
 document.getElementById('datePick').value=todayISO();
-
 function showTab(id,btn){
   document.querySelectorAll('.section').forEach(s=>s.classList.remove('active'));
   document.getElementById('tab-'+id).classList.add('active');
   document.querySelectorAll('header .btn').forEach(b=>b.classList.remove('primary'));
   if(btn)btn.classList.add('primary');
-  if(id==='logs')loadLogs();
-  if(id==='wifi')scanWifi();
+  if(id==='logs')loadLogs();if(id==='wifi')scanWifi();
 }
-
-function fmtDur(s){
-  const m=Math.floor(s/60),sec=s%60;
-  return String(m).padStart(2,'0')+':'+String(sec).padStart(2,'0');
-}
-
-function typeBadge(t){
-  if(t==='missed')return '<span class="type-tag t-missed">Zgrešen</span>';
-  if(t==='outgoing')return '<span class="type-tag t-outgoing">Narejen</span>';
-  return '<span class="type-tag t-incoming">Prejet</span>';
-}
-
+function fmtDur(s){return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');}
+function typeBadge(t){if(t==='missed')return '<span class="type-tag t-missed">Zgrešen</span>';if(t==='outgoing')return '<span class="type-tag t-outgoing">Narejen</span>';return '<span class="type-tag t-incoming">Prejet</span>';}
 async function loadCalls(){
   const d=document.getElementById('datePick').value||todayISO();
-  try{
-    const r=await fetch('/api/calls?date='+encodeURIComponent(d));
-    allCalls=await r.json();
-    renderTables();
-    document.getElementById('statusInfo').textContent='Zadnja osvežitev: '+new Date().toLocaleTimeString();
-  }catch(e){}
+  try{const r=await fetch('/api/calls?date='+encodeURIComponent(d));allCalls=await r.json();renderTables();}catch(e){}
 }
-
 function renderTables(){
   const q=(document.getElementById('searchBox').value||'').toLowerCase();
   const todo=allCalls.filter(c=>!c.calledBack&&(c.number.toLowerCase().includes(q)||c.name.toLowerCase().includes(q)));
   const done=allCalls.filter(c=>c.calledBack&&(c.number.toLowerCase().includes(q)||c.name.toLowerCase().includes(q)));
-  document.getElementById('todoCount').textContent=todo.length;
-  document.getElementById('doneCount').textContent=done.length;
-
-  const tb1=document.getElementById('todoBody');
-  tb1.innerHTML=todo.length?todo.slice().reverse().map(c=>`
-    <tr>
-      <td><input type="checkbox" class="cb" onchange="toggleCall('${c.id}',true)"></td>
-      <td class="mono"><a class="tel" href="tel:${c.number}">${c.number}</a></td>
-      <td>${c.name}</td>
-      <td>${typeBadge(c.type)}</td>
-      <td class="mono">${c.datetime.slice(11)}</td>
-      <td class="mono">${fmtDur(c.duration)}</td>
-    </tr>`).join(''):'<tr><td colspan="6" class="empty">Vsi klici so že obdelani!</td></tr>';
-
-  const tb2=document.getElementById('doneBody');
-  tb2.innerHTML=done.length?done.slice().reverse().map(c=>`
-    <tr class="done-row">
-      <td><input type="checkbox" class="cb" checked onchange="toggleCall('${c.id}',false)"></td>
-      <td class="mono"><a class="tel" href="tel:${c.number}">${c.number}</a></td>
-      <td>${c.name}</td>
-      <td>${typeBadge(c.type)}</td>
-      <td class="mono">${c.datetime.slice(11)}</td>
-      <td class="mono">${c.calledBackAt||''}</td>
-    </tr>`).join(''):'<tr><td colspan="6" class="empty">Še ni označenih povratnih klicev.</td></tr>';
+  document.getElementById('todoCount').textContent=todo.length;document.getElementById('doneCount').textContent=done.length;
+  document.getElementById('todoBody').innerHTML=todo.length?todo.slice().reverse().map(c=>`<tr><td><input type="checkbox" class="cb" onchange="toggleCall('${c.id}',true)"></td><td class="mono"><a class="tel" href="tel:${c.number}">${c.number}</a></td><td>${c.name}</td><td>${typeBadge(c.type)}</td><td class="mono">${c.datetime.slice(11)}</td><td class="mono">${fmtDur(c.duration)}</td></tr>`).join(''):'<tr><td colspan="6" class="empty">Ni čakajočih klicev.</td></tr>';
+  document.getElementById('doneBody').innerHTML=done.length?done.slice().reverse().map(c=>`<tr class="done-row"><td><input type="checkbox" class="cb" checked onchange="toggleCall('${c.id}',false)"></td><td class="mono"><a class="tel" href="tel:${c.number}">${c.number}</a></td><td>${c.name}</td><td>${typeBadge(c.type)}</td><td class="mono">${c.datetime.slice(11)}</td><td class="mono">${c.calledBackAt||''}</td></tr>`).join(''):'<tr><td colspan="6" class="empty">Ni označenih klicev.</td></tr>';
 }
-
-async function toggleCall(id,done){
-  const d=document.getElementById('datePick').value||todayISO();
-  await fetch('/api/toggle?date='+encodeURIComponent(d)+'&id='+encodeURIComponent(id)+'&done='+(done?1:0),{method:'POST'});
-  await loadCalls();
-}
-
-function exportCsv(){
-  const d=document.getElementById('datePick').value||todayISO();
-  window.location='/api/export?date='+encodeURIComponent(d);
-}
-
-async function loadLogs(){
-  const r=await fetch('/api/logs');
-  const files=await r.json();
-  const el=document.getElementById('logsList');
-  if(!files.length){el.innerHTML='<div class="empty">Ni shranjenih CSV logov.</div>';return;}
-  el.innerHTML=files.map(f=>`
-    <div class="wifi-item">
-      <div><strong>${f.name}</strong> <span style="color:var(--muted)">(${f.size} B)</span></div>
-      <div style="display:flex;gap:8px">
-        <a class="btn primary" href="/api/export?date=${f.date}" style="text-decoration:none">CSV (Excel)</a>
-        <button class="btn danger" onclick="delLog('${f.date}')">Izbriši</button>
-      </div>
-    </div>`).join('');
-}
-
-async function delLog(d){
-  if(!confirm('Res izbrišem log za '+d+'?'))return;
-  await fetch('/api/logs/delete?date='+encodeURIComponent(d),{method:'POST'});
-  loadLogs();
-}
-
-async function scanWifi(){
-  document.getElementById('wifiList').innerHTML='<div class="empty">Skeniranje WiFi omrežij...</div>';
-  const r=await fetch('/api/wifi/scan');
-  const nets=await r.json();
-  if(!nets.length){document.getElementById('wifiList').innerHTML='<div class="empty">Ni najdenih omrežij.</div>';return;}
-  document.getElementById('wifiList').innerHTML=nets.map(n=>`
-    <div class="wifi-item" onclick="document.getElementById('wifiSsid').value='${n.ssid.replace(/'/g,"\\'")}'">
-      <div><strong>${n.ssid}</strong> ${n.enc?'🔒':'🔓'}</div>
-      <div class="mono" style="color:var(--muted)">${n.rssi} dBm</div>
-    </div>`).join('');
-}
-
-async function saveWifi(){
-  const ssid=document.getElementById('wifiSsid').value;
-  const pass=document.getElementById('wifiPass').value;
-  document.getElementById('wifiMsg').textContent='Shranjujem in povezujem...';
-  const r=await fetch('/api/wifi/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid,pass})});
-  const res=await r.json();
-  document.getElementById('wifiMsg').textContent=res.msg||'Shranjeno! Ponovno se povezujem...';
-}
-
+async function toggleCall(id,done){const d=document.getElementById('datePick').value||todayISO();await fetch('/api/toggle?date='+encodeURIComponent(d)+'&id='+encodeURIComponent(id)+'&done='+(done?1:0),{method:'POST'});loadCalls();}
+function exportCsv(){window.location='/api/export?date='+encodeURIComponent(document.getElementById('datePick').value||todayISO());}
+async function loadLogs(){const r=await fetch('/api/logs');const files=await r.json();document.getElementById('logsList').innerHTML=files.length?files.map(f=>`<div class="wifi-item"><div><strong>${f.name}</strong> (${f.size} B)</div><div style="display:flex;gap:8px"><a class="btn primary" href="/api/export?date=${f.date}" style="text-decoration:none">CSV</a><button class="btn danger" onclick="delLog('${f.date}')">Izbriši</button></div></div>`).join(''):'<div class="empty">Ni logov.</div>';}
+async function delLog(d){if(!confirm('Izbrišem '+d+'?'))return;await fetch('/api/logs/delete?date='+encodeURIComponent(d),{method:'POST'});loadLogs();}
+async function scanWifi(){document.getElementById('wifiList').innerHTML='Skeniram...';const r=await fetch('/api/wifi/scan');const nets=await r.json();document.getElementById('wifiList').innerHTML=nets.map(n=>`<div class="wifi-item" onclick="document.getElementById('wifiSsid').value='${n.ssid.replace(/'/g,"\\'")}'"><div><strong>${n.ssid}</strong> ${n.enc?'🔒':'🔓'}</div><div class="mono">${n.rssi} dBm</div></div>`).join('');}
+async function saveWifi(){const ssid=document.getElementById('wifiSsid').value,pass=document.getElementById('wifiPass').value;const r=await fetch('/api/wifi/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid,pass})});const res=await r.json();document.getElementById('wifiMsg').textContent=res.msg||'Shranjeno!';}
 async function loadSettings(){
-  const r=await fetch('/api/settings');
-  const s=await r.json();
-  document.getElementById('cfgName').value=s.deviceName;
-  document.getElementById('cfgTheme').value=s.theme;
-  document.getElementById('cfgAccent').value=s.accent;
-  document.getElementById('cfgFont').value=s.fontSize;
-  document.getElementById('cfgDelim').value=s.csvDelim;
-  document.getElementById('cfgRefresh').value=s.refreshMs;
-  document.getElementById('cfgTz').value=s.tzOffsetHours;
+  const r=await fetch('/api/settings');const s=await r.json();
+  document.getElementById('cfgName').value=s.deviceName;document.getElementById('cfgHost').value=s.hostname||'kliclink';
+  document.getElementById('cfgTz').value=s.tzPosix||'CET-1CEST,M3.5.0,M10.5.0/3';
+  document.getElementById('cfgOled').value=s.oledMode||'72x40';document.getElementById('cfgSda').value=s.oledSda??5;document.getElementById('cfgScl').value=s.oledScl??6;
+  document.getElementById('cfgTheme').value=s.theme;document.getElementById('cfgAccent').value=s.accent;
+  document.getElementById('cfgFont').value=s.fontSize;document.getElementById('cfgDelim').value=s.csvDelim;
   document.getElementById('wifiSsid').value=s.wifiSsid||'';
-  applyAppearance(s);
-}
-
-function applyAppearance(s){
-  document.getElementById('devTitle').textContent=s.deviceName||'KlicLink ESP32-C3';
-  document.body.classList.toggle('light',s.theme==='light');
-  document.body.classList.remove('compact','large');
-  if(s.fontSize==='compact')document.body.classList.add('compact');
-  if(s.fontSize==='large')document.body.classList.add('large');
+  document.getElementById('netBanner').textContent='DNS: http://'+(s.hostname||'kliclink')+'.local | IP: '+(s.ip||'')+' | '+(s.dstLabel||'');
+  document.body.classList.toggle('light',s.theme==='light');document.body.classList.remove('compact','large');
+  if(s.fontSize==='compact')document.body.classList.add('compact');if(s.fontSize==='large')document.body.classList.add('large');
   if(s.accent)document.documentElement.style.setProperty('--accent',s.accent);
-  if(timer)clearInterval(timer);
-  timer=setInterval(loadCalls,Math.max(500,s.refreshMs||2000));
+  document.getElementById('devTitle').textContent=s.deviceName||'KlicLink ESP32-C3';
+  if(timer)clearInterval(timer);timer=setInterval(loadCalls,Math.max(500,s.refreshMs||2000));
 }
-
 async function saveSettings(){
-  const body={
-    deviceName:document.getElementById('cfgName').value,
-    theme:document.getElementById('cfgTheme').value,
-    accent:document.getElementById('cfgAccent').value,
-    fontSize:document.getElementById('cfgFont').value,
-    csvDelim:document.getElementById('cfgDelim').value,
-    refreshMs:parseInt(document.getElementById('cfgRefresh').value)||2000,
-    tzOffsetHours:parseInt(document.getElementById('cfgTz').value)||1
-  };
+  const body={deviceName:cfgName.value,hostname:cfgHost.value,tzPosix:cfgTz.value,oledMode:cfgOled.value,oledSda:parseInt(cfgSda.value)||5,oledScl:parseInt(cfgScl.value)||6,theme:cfgTheme.value,accent:cfgAccent.value,fontSize:cfgFont.value,csvDelim:cfgDelim.value};
   await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  applyAppearance(body);
-  document.getElementById('cfgMsg').textContent='Nastavitve shranjene!';
-  setTimeout(()=>document.getElementById('cfgMsg').textContent='',2500);
+  loadSettings();cfgMsg.textContent='Shranjeno!';setTimeout(()=>cfgMsg.textContent='',2500);
 }
-
-async function restoreBackup(){
-  const f=document.getElementById('restoreFile').files[0];
-  if(!f)return alert('Izberite backup .json datoteko.');
-  const txt=await f.text();
-  await fetch('/api/restore',{method:'POST',headers:{'Content-Type':'application/json'},body:txt});
-  alert('Nastavitve obnovljene!');
-  loadSettings();
-}
-
+async function restoreBackup(){const f=restoreFile.files[0];if(!f)return;await fetch('/api/restore',{method:'POST',headers:{'Content-Type':'application/json'},body:await f.text()});loadSettings();}
 loadSettings().then(loadCalls);
-</script>
-</body>
-</html>)rawliteral";
+</script></body></html>)rawliteral";
 
 // ---------------- HTTP Handlers ----------------
-void handleRoot() {
-  if (apMode && cfg.wifiSsid.length() == 0) {
-    // Serve same Web UI; user can open WiFi tab or auto-redirect
-  }
-  server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
-}
+void handleRoot() { server.send_P(200, "text/html; charset=utf-8", INDEX_HTML); }
 
 void handleApiCalls() {
   String dateStr = server.hasArg("date") ? server.arg("date") : currentDateStr();
@@ -831,27 +869,21 @@ void handleApiCalls() {
   for (size_t i = 0; i < list.size(); i++) {
     const auto& r = list[i];
     if (i > 0) out += ",";
-    out += "{\"id\":\"" + jsonEscape(r.id) + "\"," +
-           "\"timestamp\":" + String((long long)r.timestamp) + "," +
-           "\"datetime\":\"" + jsonEscape(r.datetime) + "\"," +
-           "\"number\":\"" + jsonEscape(r.number) + "\"," +
-           "\"name\":\"" + jsonEscape(r.name) + "\"," +
-           "\"type\":\"" + jsonEscape(r.type) + "\"," +
-           "\"duration\":" + String(r.duration) + "," +
-           "\"calledBack\":" + (r.calledBack ? "true" : "false") + "," +
-           "\"calledBackAt\":\"" + jsonEscape(r.calledBackAt) + "\"}";
+    out += "{\"id\":\"" + jsonEscape(r.id) + "\",\"timestamp\":" + String((long long)r.timestamp) +
+           ",\"datetime\":\"" + jsonEscape(r.datetime) + "\",\"number\":\"" + jsonEscape(r.number) +
+           "\",\"name\":\"" + jsonEscape(r.name) + "\",\"type\":\"" + jsonEscape(r.type) +
+           "\",\"duration\":" + String(r.duration) + ",\"calledBack\":" + (r.calledBack ? "true" : "false") +
+           ",\"calledBackAt\":\"" + jsonEscape(r.calledBackAt) + "\"}";
   }
   out += "]";
   server.send(200, "application/json; charset=utf-8", out);
 }
 
 void handleApiToggle() {
-  String dateStr = server.arg("date");
-  String id = server.arg("id");
-  bool done = server.arg("done") == "1";
-  if (dateStr.length() == 0) dateStr = currentDateStr();
-  bool ok = toggleCallBackStatus(dateStr, id, done);
+  String dateStr = server.hasArg("date") ? server.arg("date") : currentDateStr();
+  bool ok = toggleCallBackStatus(dateStr, server.arg("id"), server.arg("done") == "1");
   notifyBleStatus();
+  updateOledDisplay();
   server.send(ok ? 200 : 404, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
 }
 
@@ -859,12 +891,11 @@ void handleApiExport() {
   String dateStr = server.hasArg("date") ? server.arg("date") : currentDateStr();
   auto list = readCallsForDate(dateStr);
   String d = cfg.csvDelim;
-  String csv = "\xEF\xBB\xBF"; // UTF-8 BOM for Excel
-  csv += "ID" + d + "Cas" + d + "Stevilka" + d + "Ime" + d + "Vrsta" + d + "Trajanje(s)" + d + "Poklicano nazaj" + d + "Cas povratnega klica\r\n";
+  String csv = "\xEF\xBB\xBF";
+  csv += "ID" + d + "Cas" + d + "Stevilka" + d + "Ime" + d + "Vrsta" + d + "Trajanje(s)" + d + "Poklicano" + d + "Cas povratnega\r\n";
   for (const auto& r : list) {
-    String vrsta = (r.type == "missed") ? "Zgresen" : (r.type == "outgoing" ? "Narejen" : "Prejet");
-    csv += r.id + d + r.datetime + d + r.number + d + r.name + d + vrsta + d +
-           String(r.duration) + d + (r.calledBack ? "DA" : "NE") + d + r.calledBackAt + "\r\n";
+    String v = (r.type == "missed") ? "Zgresen" : (r.type == "outgoing" ? "Narejen" : "Prejet");
+    csv += r.id + d + r.datetime + d + r.number + d + r.name + d + v + d + String(r.duration) + d + (r.calledBack ? "DA" : "NE") + d + r.calledBackAt + "\r\n";
   }
   server.sendHeader("Content-Disposition", "attachment; filename=\"kliclink_" + dateStr + ".csv\"");
   server.send(200, "text/csv; charset=utf-8", csv);
@@ -872,7 +903,7 @@ void handleApiExport() {
 
 void handleApiLogs() {
   ensureLogsDir();
-  File root = LittleFS.open("/logs");
+  File root = FS_IMPL.open("/logs");
   String out = "[";
   bool first = true;
   File f = root.openNextFile();
@@ -881,8 +912,8 @@ void handleApiLogs() {
     if (n.endsWith(".csv")) {
       if (!first) out += ",";
       first = false;
-      int slash = n.lastIndexOf('/');
-      String base = (slash >= 0) ? n.substring(slash + 1) : n;
+      int sl = n.lastIndexOf('/');
+      String base = (sl >= 0) ? n.substring(sl + 1) : n;
       String dateOnly = base.substring(0, base.length() - 4);
       out += "{\"name\":\"" + jsonEscape(base) + "\",\"date\":\"" + jsonEscape(dateOnly) + "\",\"size\":" + String(f.size()) + "}";
     }
@@ -893,9 +924,8 @@ void handleApiLogs() {
 }
 
 void handleApiLogsDelete() {
-  String d = server.arg("date");
-  String path = logPathForDate(d);
-  bool ok = LittleFS.exists(path) && LittleFS.remove(path);
+  String path = logPathForDate(server.arg("date"));
+  bool ok = FS_IMPL.exists(path) && FS_IMPL.remove(path);
   server.send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
 }
 
@@ -904,9 +934,8 @@ void handleWifiScan() {
   String out = "[";
   for (int i = 0; i < n; i++) {
     if (i > 0) out += ",";
-    out += "{\"ssid\":\"" + jsonEscape(WiFi.SSID(i)) + "\"," +
-           "\"rssi\":" + String(WiFi.RSSI(i)) + "," +
-           "\"enc\":" + (WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "false" : "true") + "}";
+    out += "{\"ssid\":\"" + jsonEscape(WiFi.SSID(i)) + "\",\"rssi\":" + String(WiFi.RSSI(i)) +
+           ",\"enc\":" + (WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "false" : "true") + "}";
   }
   out += "]";
   WiFi.scanDelete();
@@ -916,29 +945,32 @@ void handleWifiScan() {
 void handleWifiSave() {
   String body = server.arg("plain");
   String ssid = extractJsonStr(body, "ssid");
-  String pass = extractJsonStr(body, "pass");
-  if (ssid.length() == 0) {
-    server.send(400, "application/json", "{\"ok\":false,\"msg\":\"Manjka SSID\"}");
-    return;
-  }
+  if (!ssid.length()) { server.send(400, "application/json", "{\"ok\":false}"); return; }
   cfg.wifiSsid = ssid;
-  cfg.wifiPass = pass;
+  cfg.wifiPass = extractJsonStr(body, "pass");
   saveConfig();
-  server.send(200, "application/json", "{\"ok\":true,\"msg\":\"Shranjeno! ESP32 se povezuje na WiFi...\"}");
+  server.send(200, "application/json", "{\"ok\":true,\"msg\":\"Shranjeno, povezujem...\"}");
   delay(600);
   ESP.restart();
 }
 
 void handleGetSettings() {
+  String ip = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
   String j = "{";
   j += "\"wifiSsid\":\"" + jsonEscape(cfg.wifiSsid) + "\",";
   j += "\"deviceName\":\"" + jsonEscape(cfg.deviceName) + "\",";
+  j += "\"hostname\":\"" + jsonEscape(cfg.hostname) + "\",";
+  j += "\"ip\":\"" + ip + "\",";
+  j += "\"tzPosix\":\"" + jsonEscape(cfg.tzPosix) + "\",";
+  j += "\"dstLabel\":\"" + jsonEscape(currentDstLabel()) + "\",";
+  j += "\"oledMode\":\"" + jsonEscape(cfg.oledMode) + "\",";
+  j += "\"oledSda\":" + String(cfg.oledSda) + ",";
+  j += "\"oledScl\":" + String(cfg.oledScl) + ",";
   j += "\"theme\":\"" + jsonEscape(cfg.theme) + "\",";
   j += "\"accent\":\"" + jsonEscape(cfg.accent) + "\",";
   j += "\"fontSize\":\"" + jsonEscape(cfg.fontSize) + "\",";
   j += "\"csvDelim\":\"" + jsonEscape(cfg.csvDelim) + "\",";
-  j += "\"refreshMs\":" + String(cfg.refreshMs) + ",";
-  j += "\"tzOffsetHours\":" + String(cfg.tzOffsetHours);
+  j += "\"refreshMs\":" + String(cfg.refreshMs);
   j += "}";
   server.send(200, "application/json; charset=utf-8", j);
 }
@@ -946,20 +978,25 @@ void handleGetSettings() {
 void handlePostSettings() {
   String body = server.arg("plain");
   String s;
-  s = extractJsonStr(body, "deviceName"); if (s.length() > 0) cfg.deviceName = s;
-  s = extractJsonStr(body, "theme"); if (s.length() > 0) cfg.theme = s;
-  s = extractJsonStr(body, "accent"); if (s.length() > 0) cfg.accent = s;
-  s = extractJsonStr(body, "fontSize"); if (s.length() > 0) cfg.fontSize = s;
+  s = extractJsonStr(body, "deviceName"); if (s.length()) cfg.deviceName = s;
+  s = extractJsonStr(body, "hostname"); if (s.length()) cfg.hostname = s;
+  s = extractJsonStr(body, "tzPosix"); if (s.length()) cfg.tzPosix = s;
+  s = extractJsonStr(body, "oledMode"); if (s.length()) cfg.oledMode = s;
+  cfg.oledSda = (int)extractJsonLong(body, "oledSda", cfg.oledSda);
+  cfg.oledScl = (int)extractJsonLong(body, "oledScl", cfg.oledScl);
+  s = extractJsonStr(body, "theme"); if (s.length()) cfg.theme = s;
+  s = extractJsonStr(body, "accent"); if (s.length()) cfg.accent = s;
+  s = extractJsonStr(body, "fontSize"); if (s.length()) cfg.fontSize = s;
   s = extractJsonStr(body, "csvDelim"); if (s == ";" || s == ",") cfg.csvDelim = s;
-  int r = (int)extractJsonLong(body, "refreshMs", cfg.refreshMs);
-  if (r >= 500 && r <= 30000) cfg.refreshMs = r;
-  cfg.tzOffsetHours = (int)extractJsonLong(body, "tzOffsetHours", cfg.tzOffsetHours);
   saveConfig();
+  applyTimezone();
+  initOled();
+  updateOledDisplay();
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
 void handleBackup() {
-  File f = LittleFS.open("/config.json", "r");
+  File f = FS_IMPL.open("/config.json", "r");
   String data = f ? f.readString() : "{}";
   if (f) f.close();
   server.sendHeader("Content-Disposition", "attachment; filename=\"kliclink_backup.json\"");
@@ -968,37 +1005,25 @@ void handleBackup() {
 
 void handleRestore() {
   String body = server.arg("plain");
-  if (body.length() < 2) {
-    server.send(400, "application/json", "{\"ok\":false}");
-    return;
-  }
-  File f = LittleFS.open("/config.json", "w");
-  if (f) {
-    f.print(body);
-    f.close();
-  }
+  File f = FS_IMPL.open("/config.json", "w");
+  if (f) { f.print(body); f.close(); }
   loadConfig();
+  initOled();
+  updateOledDisplay();
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
-// ---------------- Arduino Setup & Loop ----------------
 void setup() {
   Serial.begin(115200);
-  delay(300);
-  Serial.println("\n=== KlicLink ESP32-C3 Boot ===");
-
-  if (!LittleFS.begin(true)) {
-    Serial.println("[FS] LittleFS mount failed!");
-  } else {
+  delay(250);
+  if (FS_BEGIN()) {
     ensureLogsDir();
     loadConfig();
   }
-
-  if (!connectToSavedWifi()) {
-    startApMode();
-  }
-
+  initOled();
+  if (!connectToSavedWifi()) startApMode();
   setupBle();
+  updateOledDisplay();
 
   server.on("/", HTTP_GET, handleRoot);
   server.on("/api/calls", HTTP_GET, handleApiCalls);
@@ -1012,43 +1037,40 @@ void setup() {
   server.on("/api/settings", HTTP_POST, handlePostSettings);
   server.on("/api/backup", HTTP_GET, handleBackup);
   server.on("/api/restore", HTTP_POST, handleRestore);
-  server.onNotFound(handleRoot); // Captive portal catch-all
+  server.onNotFound(handleRoot);
   server.begin();
-  Serial.println("[HTTP] WebServer ready on port 80");
 }
 
 void loop() {
   if (apMode) dnsServer.processNextRequest();
   server.handleClient();
 
-  // Apply BLE time sync
   if (pendingTimeSync > 0) {
-    struct timeval tv;
-    tv.tv_sec = (time_t)pendingTimeSync;
-    tv.tv_usec = 0;
+    struct timeval tv = { (time_t)pendingTimeSync, 0 };
     settimeofday(&tv, nullptr);
+    applyTimezone();
     pendingTimeSync = 0;
-    Serial.println("[TIME] Synced clock from Android via BLE");
     notifyBleStatus();
+    updateOledDisplay();
   }
 
-  // Process queued BLE call packets safely in main loop
   std::vector<String> batch;
   portENTER_CRITICAL(&bleMux);
-  if (!pendingPackets.empty()) {
-    batch.swap(pendingPackets);
-  }
+  if (!pendingPackets.empty()) batch.swap(pendingPackets);
   portEXIT_CRITICAL(&bleMux);
 
   if (!batch.empty()) {
-    for (const auto& pkt : batch) {
-      upsertCallFromJson(pkt);
-    }
+    for (const auto& pkt : batch) upsertCallFromJson(pkt);
     notifyBleStatus();
+    updateOledDisplay();
   }
 
   if (millis() - lastStatusNotifyMs > 10000) {
     lastStatusNotifyMs = millis();
     notifyBleStatus();
+  }
+  if (millis() - lastOledRefreshMs > 3000) {
+    lastOledRefreshMs = millis();
+    updateOledDisplay();
   }
 }

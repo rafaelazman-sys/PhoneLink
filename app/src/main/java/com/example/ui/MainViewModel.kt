@@ -46,7 +46,8 @@ data class KlicLinkUiState(
     val permissions: PermissionStatus = PermissionStatus(),
     val isBleSupported: Boolean = true,
     val isBluetoothEnabled: Boolean = true,
-    val firmwareCode: String = ""
+    val firmwareCode: String = "",
+    val idfFirmwareCode: String = ""
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -61,6 +62,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _permissions = MutableStateFlow(readPermissionStatus())
     private val _firmwareCode = MutableStateFlow("")
+    private val _idfFirmwareCode = MutableStateFlow("")
     private val _btEnabled = MutableStateFlow(bleManager.isBluetoothEnabled())
 
     private val bleCombined = combine(
@@ -86,8 +88,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         bleCombined,
         syncCombined,
         _permissions,
-        _firmwareCode
-    ) { ble, sync, perms, firmware ->
+        _firmwareCode,
+        _idfFirmwareCode
+    ) { ble, sync, perms, firmware, idfFirmware ->
         KlicLinkUiState(
             connectionState = ble.conn,
             scannedDevices = ble.devices,
@@ -100,7 +103,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             permissions = perms,
             isBleSupported = bleManager.isBleSupported(),
             isBluetoothEnabled = ble.btEnabled,
-            firmwareCode = firmware
+            firmwareCode = firmware,
+            idfFirmwareCode = idfFirmware
         )
     }.stateIn(
         scope = viewModelScope,
@@ -119,15 +123,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun loadFirmwareAsset() {
         viewModelScope.launch(Dispatchers.IO) {
-            val code = try {
-                getApplication<Application>().assets
-                    .open("esp32_c3_kliclink.ino")
-                    .bufferedReader()
-                    .use { it.readText() }
-            } catch (_: Exception) {
-                "// Napaka pri nalaganju esp32_c3_kliclink.ino"
-            }
-            _firmwareCode.value = code
+            val assets = getApplication<Application>().assets
+            _firmwareCode.value = runCatching {
+                assets.open("esp32_c3_kliclink.ino").bufferedReader().use { it.readText() }
+            }.getOrDefault("// Napaka pri nalaganju esp32_c3_kliclink.ino")
+            _idfFirmwareCode.value = runCatching {
+                assets.open("esp32_c3_kliclink_idf4.c").bufferedReader().use { it.readText() }
+            }.getOrDefault("// Napaka pri nalaganju esp32_c3_kliclink_idf4.c")
         }
     }
 
