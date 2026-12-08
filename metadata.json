@@ -1,0 +1,6 @@
+{
+  "name": "KlicLink",
+  "description": "Pošiljanje prejetih, zgrešenih in narejenih klicev preko BLE na ESP32-C3 s spletnim vmesnikom in CSV izvozom.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

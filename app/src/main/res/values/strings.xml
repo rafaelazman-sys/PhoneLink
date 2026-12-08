@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">KlicLink</string>
+    <string name="nav_connection">Povezava</string>
+    <string name="nav_calls">Klici</string>
+    <string name="nav_esp32">ESP32 &amp; WWW</string>
+    <string name="nav_settings">Nastavitve</string>
+    <string name="ble_service_channel_name">KlicLink BLE Prenos</string>
+    <string name="ble_service_notif_title">KlicLink povezan z ESP32-C3</string>
+    <string name="ble_service_notif_waiting">Čakanje na nove klice za prenos na ESP32-C3</string>
+</resources>
