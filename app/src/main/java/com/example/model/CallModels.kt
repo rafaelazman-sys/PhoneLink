@@ -64,7 +64,27 @@ data class EspStatusInfo(
     val apMode: Boolean = false,
     val ssid: String = "",
     val pendingCount: Int = 0,
-    val doneCount: Int = 0
+    val doneCount: Int = 0,
+    val resetPin: Int = 9,
+    val resetPromptSec: Int = 3,
+    val resetHoldSec: Int = 5
+)
+
+data class EspWifiNetwork(
+    val ssid: String,
+    val rssi: Int,
+    val encrypted: Boolean
+)
+
+data class EspResetConfig(
+    val pin: Int = 9,
+    val promptSec: Int = 3,
+    val holdSec: Int = 5
+)
+
+data class DialRequest(
+    val number: String,
+    val callerName: String = ""
 )
 
 object BleProtocol {
@@ -72,5 +92,6 @@ object BleProtocol {
     val CHAR_CALL_UUID: UUID = UUID.fromString("beb5483e-36e1-4688-b7f5-ea07361b26a8")
     val CHAR_STATUS_UUID: UUID = UUID.fromString("beb5483f-36e1-4688-b7f5-ea07361b26a8")
     val CHAR_TIME_UUID: UUID = UUID.fromString("beb54840-36e1-4688-b7f5-ea07361b26a8")
+    val CHAR_CONFIG_UUID: UUID = UUID.fromString("beb54841-36e1-4688-b7f5-ea07361b26a8")
     val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 }

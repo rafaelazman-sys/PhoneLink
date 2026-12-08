@@ -39,6 +39,7 @@
 #include "esp_sntp.h"
 #include "mdns.h"
 #include "driver/i2c.h"
+#include "driver/gpio.h"
 
 #include "esp_nimble_hci.h"
 #include "nimble/nimble_port.h"
@@ -68,6 +69,9 @@ static char g_ssid[33] = "";
 static char g_pass[65] = "";
 static char g_hostname[32] = DEFAULT_HOSTNAME;
 static char g_tz[64] = DEFAULT_TZ_POSIX;
+static int g_reset_pin = 9;
+static int g_reset_prompt_sec = 3;
+static int g_reset_hold_sec = 5;
 static uint8_t g_oled_buf[128 * 8];
 static uint16_t g_status_val_handle = 0;
 
@@ -185,6 +189,101 @@ static void oled_refresh(void) {
     }
 }
 
+static void oled_show_msg(const char *l0, const char *l1, const char *l2, const char *l3, const char *l4) {
+    memset(g_oled_buf, 0, sizeof(g_oled_buf));
+    oled_draw_line(0, l0); oled_draw_line(1, l1); oled_draw_line(2, l2); oled_draw_line(3, l3); oled_draw_line(4, l4);
+    int pages = OLED_IS_72X40 ? 5 : 8;
+    int col_off = OLED_IS_72X40 ? 28 : 0;
+    int width = OLED_IS_72X40 ? 72 : 128;
+    int page_off = OLED_IS_72X40 ? 3 : 0;
+    for (int p = 0; p < pages; p++) {
+        oled_cmd(0xB0 + p + page_off);
+        oled_cmd(0x00 + (col_off & 0x0F));
+        oled_cmd(0x10 + ((col_off >> 4) & 0x0F));
+        uint8_t pkt[1 + 128];
+        pkt[0] = 0x40;
+        memcpy(&pkt[1], &g_oled_buf[p * 128], width);
+        i2c_master_write_to_device(OLED_I2C_PORT, OLED_ADDR, pkt, 1 + width, pdMS_TO_TICKS(50));
+    }
+}
+
+static void load_nvs_cfg(void) {
+    nvs_handle_t h;
+    if (nvs_open("kliclink", NVS_READONLY, &h) == ESP_OK) {
+        size_t l = sizeof(g_ssid); nvs_get_str(h, "ssid", g_ssid, &l);
+        l = sizeof(g_pass); nvs_get_str(h, "pass", g_pass, &l);
+        int32_t v = 0;
+        if (nvs_get_i32(h, "rst_pin", &v) == ESP_OK && v >= 0 && v <= 21) g_reset_pin = v;
+        if (nvs_get_i32(h, "rst_prompt", &v) == ESP_OK && v >= 0 && v <= 30) g_reset_prompt_sec = v;
+        if (nvs_get_i32(h, "rst_hold", &v) == ESP_OK && v >= 1 && v <= 30) g_reset_hold_sec = v;
+        nvs_close(h);
+    }
+}
+
+static void save_nvs_cfg(void) {
+    nvs_handle_t h;
+    if (nvs_open("kliclink", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_str(h, "ssid", g_ssid);
+        nvs_set_str(h, "pass", g_pass);
+        nvs_set_i32(h, "rst_pin", g_reset_pin);
+        nvs_set_i32(h, "rst_prompt", g_reset_prompt_sec);
+        nvs_set_i32(h, "rst_hold", g_reset_hold_sec);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+static void factory_reset_and_restart(void) {
+    oled_show_msg("BRISEM...", "Cistim NVS", "in SPIFFS", "spomin", "");
+    nvs_flash_erase();
+    esp_spiffs_format(NULL);
+    oled_show_msg("PONASTAV.", "Ponovni", "zagon...", "", "");
+    vTaskDelay(pdMS_TO_TICKS(1500));
+    esp_restart();
+}
+
+static void check_boot_reset(void) {
+    if (g_reset_prompt_sec <= 0 || g_reset_hold_sec <= 0) return;
+    gpio_reset_pin((gpio_num_t)g_reset_pin);
+    gpio_set_direction((gpio_num_t)g_reset_pin, GPIO_MODE_INPUT);
+    gpio_set_pull_mode((gpio_num_t)g_reset_pin, GPIO_PULLUP_ONLY);
+
+    bool pressed = false;
+    for (int s = g_reset_prompt_sec; s > 0 && !pressed; s--) {
+        char l2[20], l3[20];
+        snprintf(l2, sizeof(l2), "GPIO%d", g_reset_pin);
+        snprintf(l3, sizeof(l3), "Cakam: %ds", s);
+        oled_show_msg("RESET?", "Pritisni", l2, l3, "drzi gumb");
+        for (int t = 0; t < 20; t++) {
+            if (gpio_get_level((gpio_num_t)g_reset_pin) == 0) {
+                vTaskDelay(pdMS_TO_TICKS(40));
+                if (gpio_get_level((gpio_num_t)g_reset_pin) == 0) { pressed = true; break; }
+            }
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+    }
+    if (!pressed) return;
+
+    int elapsed_ms = 0;
+    int target_ms = g_reset_hold_sec * 1000;
+    while (gpio_get_level((gpio_num_t)g_reset_pin) == 0 && elapsed_ms < target_ms) {
+        int rem = (target_ms - elapsed_ms + 999) / 1000;
+        char l2[20];
+        snprintf(l2, sizeof(l2), "  %d s", rem);
+        oled_show_msg("DRZI GUMB!", "Reset cez:", l2, "Ne spusti", "");
+        vTaskDelay(pdMS_TO_TICKS(100));
+        elapsed_ms += 100;
+    }
+    if (elapsed_ms < target_ms) {
+        oled_show_msg("Preklicano", "Zagon...", "", "", "");
+        vTaskDelay(pdMS_TO_TICKS(700));
+        return;
+    }
+    oled_show_msg("SPUSTI GUMB", "ZDAJ!", "Za reset", "spomina", "");
+    while (gpio_get_level((gpio_num_t)g_reset_pin) == 0) vTaskDelay(pdMS_TO_TICKS(30));
+    factory_reset_and_restart();
+}
+
 // ---------------- Dnevna CSV baza (SPIFFS) ----------------
 static void save_call_json(const char *json) {
     // Enostavno izluščanje polj in shranjevanje v /spiffs/YYYY-MM-DD.csv
@@ -226,9 +325,10 @@ static int gatt_cb(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_a
         } else { g_rx_len = 0; }
         return 0;
     } else if (op == 2 && ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
-        char st[160];
-        snprintf(st, sizeof(st), "{\"ip\":\"%s\",\"dns\":\"%s.local\",\"ap\":%s,\"ssid\":\"%s\",\"pending\":0,\"done\":0}",
-                 g_ip_str, g_hostname, g_ap_mode ? "true" : "false", g_ssid);
+        char st[200];
+        snprintf(st, sizeof(st),
+                 "{\"ip\":\"%s\",\"dns\":\"%s.local\",\"ap\":%s,\"ssid\":\"%s\",\"pending\":0,\"done\":0,\"rstPin\":%d,\"rstPrompt\":%d,\"rstHold\":%d}",
+                 g_ip_str, g_hostname, g_ap_mode ? "true" : "false", g_ssid, g_reset_pin, g_reset_prompt_sec, g_reset_hold_sec);
         os_mbuf_append(ctxt->om, st, strlen(st));
         return 0;
     } else if (op == 3 && ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
@@ -339,10 +439,12 @@ static void wifi_evt(void *arg, esp_event_base_t base, int32_t id, void *data) {
 
 void app_main(void) {
     nvs_flash_init();
+    load_nvs_cfg();
     apply_tz();
     esp_vfs_spiffs_conf_t sc = { .base_path = "/spiffs", .partition_label = NULL, .max_files = 5, .format_if_mount_failed = true };
     esp_vfs_spiffs_register(&sc);
     oled_init();
+    check_boot_reset();
 
     esp_netif_init();
     esp_event_loop_create_default();

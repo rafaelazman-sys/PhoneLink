@@ -130,7 +130,7 @@ fun ConnectionScreen(
                 )
             }
 
-            if (!state.permissions.allCoreGranted) {
+            if (!state.permissions.allCoreGranted || !state.permissions.callPhone) {
                 item {
                     PermissionsCard(
                         state = state,
@@ -460,6 +460,7 @@ private fun PermissionsCard(
             PermissionBadgeRow("Dnevnik klicev (prejeti, zgrešeni, narejeni)", p.callLog)
             PermissionBadgeRow("Stanje telefona (zaznava konca klica)", p.phoneState)
             PermissionBadgeRow("Imenik (ime klicatelja)", p.contacts)
+            PermissionBadgeRow("Klicanje s spletnega vmesnika (CALL_PHONE)", p.callPhone)
             Spacer(Modifier.height(4.dp))
             Button(
                 onClick = onRequestPermissions,
@@ -640,6 +641,12 @@ private fun EspTelemetryCard(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                StatBox(
+                    label = "Reset gumb ob zagonu (GPIO ${esp.resetPin})",
+                    value = "Poziv: ${esp.resetPromptSec} s  |  Držanje: ${esp.resetHoldSec} s",
+                    mono = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)

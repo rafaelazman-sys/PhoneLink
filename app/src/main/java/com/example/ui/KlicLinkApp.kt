@@ -112,6 +112,14 @@ fun KlicLinkApp(
         }
     }
 
+    LaunchedEffect(state.remoteStatusMessage) {
+        val msg = state.remoteStatusMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearRemoteStatusMessage()
+        }
+    }
+
     fun navigateTo(route: String) {
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) {
@@ -231,7 +239,12 @@ fun KlicLinkApp(
                     composable(ROUTE_ESP32) {
                         Esp32SetupScreen(
                             state = state,
-                            onSaveManualIp = viewModel::setManualEspIp
+                            onSaveManualIp = viewModel::setManualEspIp,
+                            onScanWifi = viewModel::scanEspWifi,
+                            onSaveWifi = viewModel::saveEspWifi,
+                            onSaveResetConfig = viewModel::saveEspResetConfig,
+                            onFactoryReset = viewModel::triggerEspFactoryReset,
+                            onRefreshViaHttp = viewModel::refreshEspSettingsViaHttp
                         )
                     }
                     composable(ROUTE_SETTINGS) {
@@ -241,7 +254,14 @@ fun KlicLinkApp(
                             onSetAutoReconnect = viewModel::setAutoReconnect,
                             onSetBackgroundService = viewModel::setBackgroundService,
                             onSetDirectionFilters = viewModel::setDirectionFilters,
-                            onSyncClock = viewModel::syncClock
+                            onSyncClock = viewModel::syncClock,
+                            onScanWifi = viewModel::scanEspWifi,
+                            onSaveWifi = viewModel::saveEspWifi,
+                            onSaveResetConfig = viewModel::saveEspResetConfig,
+                            onFactoryReset = viewModel::triggerEspFactoryReset,
+                            onRequestPermissions = {
+                                permissionLauncher.launch(viewModel.requiredPermissionsList())
+                            }
                         )
                     }
                 }

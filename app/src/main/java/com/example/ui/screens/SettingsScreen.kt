@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -20,6 +21,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -30,6 +32,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.model.BleConnectionState
 import com.example.ui.KlicLinkUiState
+import com.example.ui.components.EspResetTimersCard
+import com.example.ui.components.EspWifiSettingsCard
+import com.example.ui.theme.EmeraldSynced
 
 @Composable
 fun SettingsScreen(
@@ -39,6 +44,11 @@ fun SettingsScreen(
     onSetBackgroundService: (Boolean) -> Unit,
     onSetDirectionFilters: (Boolean, Boolean, Boolean) -> Unit,
     onSyncClock: () -> Unit,
+    onScanWifi: (String) -> Unit,
+    onSaveWifi: (String, String, String) -> Unit,
+    onSaveResetConfig: (Int, Int, Int, String) -> Unit,
+    onFactoryReset: (String) -> Unit,
+    onRequestPermissions: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val s = state.settings
@@ -157,6 +167,64 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.Call,
+                                contentDescription = null,
+                                tint = if (state.permissions.callPhone) EmeraldSynced else MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Klic s spletnega vmesnika (Click-to-Call)", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Text(
+                            text = if (state.permissions.callPhone) {
+                                "Aktivno: Ko v tabeli na ESP32 spletnem vmesniku kliknete številko ali gumb 'Pokliči', telefon samodejno začne klic preko BLE."
+                            } else {
+                                "Za samodejno klicanje s spletnega vmesnika odobrite dovoljenje za telefonske klice (CALL_PHONE)."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (!state.permissions.callPhone) {
+                            OutlinedButton(
+                                onClick = onRequestPermissions,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("grant_call_phone_button")
+                            ) {
+                                Text("Odobri dovoljenje za klicanje")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                EspWifiSettingsCard(
+                    state = state,
+                    onScanWifi = onScanWifi,
+                    onSaveWifi = onSaveWifi
+                )
+            }
+
+            item {
+                EspResetTimersCard(
+                    state = state,
+                    onSaveResetConfig = onSaveResetConfig,
+                    onFactoryReset = onFactoryReset
+                )
             }
         }
     }

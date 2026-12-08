@@ -55,12 +55,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.model.BleProtocol
 import com.example.ui.KlicLinkUiState
+import com.example.ui.components.EspResetTimersCard
+import com.example.ui.components.EspWifiSettingsCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
 @Composable
 fun Esp32SetupScreen(
     state: KlicLinkUiState,
     onSaveManualIp: (String) -> Unit,
+    onScanWifi: (String) -> Unit,
+    onSaveWifi: (String, String, String) -> Unit,
+    onSaveResetConfig: (Int, Int, Int, String) -> Unit,
+    onFactoryReset: (String) -> Unit,
+    onRefreshViaHttp: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -96,6 +103,22 @@ fun Esp32SetupScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            item {
+                EspWifiSettingsCard(
+                    state = state,
+                    onScanWifi = onScanWifi,
+                    onSaveWifi = onSaveWifi
+                )
+            }
+
+            item {
+                EspResetTimersCard(
+                    state = state,
+                    onSaveResetConfig = onSaveResetConfig,
+                    onFactoryReset = onFactoryReset
+                )
+            }
+
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -153,10 +176,11 @@ fun Esp32SetupScreen(
                                 onClick = {
                                     ipInput = detectedDns
                                     onSaveManualIp(detectedDns)
+                                    onRefreshViaHttp(ipInput)
                                 },
                                 modifier = Modifier.minimumInteractiveComponentSize()
                             ) {
-                                Text("DNS (.local)")
+                                Text("DNS / Preberi")
                             }
                         }
                     }
@@ -177,6 +201,7 @@ fun Esp32SetupScreen(
                         UuidRow("Call Write JSON", BleProtocol.CHAR_CALL_UUID.toString())
                         UuidRow("Status Notify/Read", BleProtocol.CHAR_STATUS_UUID.toString())
                         UuidRow("Time Sync (Epoch)", BleProtocol.CHAR_TIME_UUID.toString())
+                        UuidRow("WiFi & Reset Config", BleProtocol.CHAR_CONFIG_UUID.toString())
                     }
                 }
             }
@@ -219,7 +244,7 @@ fun Esp32SetupScreen(
                             text = if (useIdfCode) {
                                 "Nativna ESP-IDF v4.x C koda (NimBLE + I2C SSD1306 OLED na GPIO 5/6 + mDNS kliclink.local + POSIX TZ zimski/letni čas + SPIFFS CSV + esp_http_server). V CMakeLists.txt vključite nvs_flash, esp_wifi, esp_http_server, spiffs, mdns, bt."
                             } else {
-                                "Arduino koda združljiva z IDF 4.x in 5.x (LittleFS/SPIFFS samodejno). Vključuje vgrajen SSD1306 OLED gonilnik (72x40 0.42\" in 128x64, pini 5/6 ali 8/9), mDNS kliclink.local, samodejni zimski/letni čas (CET/CEST) ter celoten dvodelni WWW vmesnik."
+                                "Arduino koda združljiva z Arduino-ESP32 Core 4.0.0 (<BLE.h>) ter 2.x/3.x (NimBLE/BLEDevice). Vključuje vgrajen SSD1306 OLED gonilnik (72x40 0.42\" in 128x64), mDNS kliclink.local, samodejni zimski/letni čas (CET/CEST), Captive Portal ter dvodelni WWW vmesnik."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

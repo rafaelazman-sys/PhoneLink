@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -25,7 +26,10 @@ data class AppSettings(
     val syncIncoming: Boolean = true,
     val syncMissed: Boolean = true,
     val syncOutgoing: Boolean = true,
-    val manualEspIp: String = ""
+    val manualEspIp: String = "",
+    val espResetPin: Int = 9,
+    val espResetPromptSec: Int = 3,
+    val espResetHoldSec: Int = 5
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -42,6 +46,9 @@ class AppPreferencesRepository(private val context: Context) {
         val SYNC_MISSED = booleanPreferencesKey("sync_missed")
         val SYNC_OUTGOING = booleanPreferencesKey("sync_outgoing")
         val MANUAL_ESP_IP = stringPreferencesKey("manual_esp_ip")
+        val ESP_RESET_PIN = intPreferencesKey("esp_reset_pin")
+        val ESP_RESET_PROMPT_SEC = intPreferencesKey("esp_reset_prompt_sec")
+        val ESP_RESET_HOLD_SEC = intPreferencesKey("esp_reset_hold_sec")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -56,7 +63,10 @@ class AppPreferencesRepository(private val context: Context) {
             syncIncoming = prefs[Keys.SYNC_INCOMING] ?: true,
             syncMissed = prefs[Keys.SYNC_MISSED] ?: true,
             syncOutgoing = prefs[Keys.SYNC_OUTGOING] ?: true,
-            manualEspIp = prefs[Keys.MANUAL_ESP_IP] ?: ""
+            manualEspIp = prefs[Keys.MANUAL_ESP_IP] ?: "",
+            espResetPin = (prefs[Keys.ESP_RESET_PIN] ?: 9).coerceIn(0, 21),
+            espResetPromptSec = (prefs[Keys.ESP_RESET_PROMPT_SEC] ?: 3).coerceIn(0, 30),
+            espResetHoldSec = (prefs[Keys.ESP_RESET_HOLD_SEC] ?: 5).coerceIn(1, 30)
         )
     }
 
@@ -106,5 +116,13 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setManualEspIp(ip: String) {
         context.dataStore.edit { it[Keys.MANUAL_ESP_IP] = ip.trim() }
+    }
+
+    suspend fun setEspResetConfig(pin: Int, promptSec: Int, holdSec: Int) {
+        context.dataStore.edit {
+            it[Keys.ESP_RESET_PIN] = pin.coerceIn(0, 21)
+            it[Keys.ESP_RESET_PROMPT_SEC] = promptSec.coerceIn(0, 30)
+            it[Keys.ESP_RESET_HOLD_SEC] = holdSec.coerceIn(1, 30)
+        }
     }
 }

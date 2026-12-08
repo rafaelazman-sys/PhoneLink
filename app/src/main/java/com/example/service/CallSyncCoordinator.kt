@@ -1,5 +1,6 @@
 package com.example.service
 
+import android.content.Context
 import com.example.ble.EspBleManager
 import com.example.data.AppPreferencesRepository
 import com.example.data.CallLogRepository
@@ -21,8 +22,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 class CallSyncCoordinator(
+    private val appContext: Context,
     private val prefsRepo: AppPreferencesRepository,
     private val callLogRepo: CallLogRepository,
     private val bleManager: EspBleManager
@@ -31,6 +34,7 @@ class CallSyncCoordinator(
     private val syncMutex = Mutex()
     private var observerJob: Job? = null
     private var autoReconnectJob: Job? = null
+    private var dialListenerJob: Job? = null
 
     private val _calls = MutableStateFlow<List<CallRecord>>(emptyList())
     val calls: StateFlow<List<CallRecord>> = _calls.asStateFlow()
@@ -41,7 +45,20 @@ class CallSyncCoordinator(
     private val _syncMessage = MutableStateFlow<String?>(null)
     val syncMessage: StateFlow<String?> = _syncMessage.asStateFlow()
 
+    fun startDialListener() {
+        if (dialListenerJob?.isActive == true) return
+        dialListenerJob = scope.launch {
+            bleManager.dialRequests.collect { req ->
+                val res = withContext(Dispatchers.Main) {
+                    PhoneDialer.dialNumber(appContext, req.number, req.callerName)
+                }
+                _syncMessage.value = res.message
+            }
+        }
+    }
+
     fun startMonitoring() {
+        startDialListener()
         if (observerJob?.isActive == true) return
         observerJob = scope.launch {
             refreshCallsFromDevice()

@@ -49,6 +49,7 @@ class BleCallBridgeService : Service() {
             startForeground(NOTIFICATION_ID, notif)
         }
 
+        KlicLinkContainer.syncCoordinator.startDialListener()
         KlicLinkContainer.syncCoordinator.startMonitoring()
 
         scope.launch {

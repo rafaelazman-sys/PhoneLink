@@ -27,7 +27,8 @@ object KlicLinkContainer {
             prefsRepo = AppPreferencesRepository(appCtx)
             callLogRepo = CallLogRepository(appCtx)
             bleManager = EspBleManager(appCtx)
-            syncCoordinator = CallSyncCoordinator(prefsRepo, callLogRepo, bleManager)
+            syncCoordinator = CallSyncCoordinator(appCtx, prefsRepo, callLogRepo, bleManager)
+            syncCoordinator.startDialListener()
             initialized = true
         }
     }
