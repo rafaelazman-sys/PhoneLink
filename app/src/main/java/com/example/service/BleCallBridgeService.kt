@@ -1,5 +1,6 @@
 package com.example.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,10 +8,12 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.example.KlicLinkContainer
 import com.example.MainActivity
 import com.example.R
@@ -38,13 +41,23 @@ class BleCallBridgeService : Service() {
             return START_NOT_STICKY
         }
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasConnectedDevicePermission(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         val notif = buildNotification("Povezovanje in nadzor klicev aktivna")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notif,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            )
+            try {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                )
+            } catch (_: SecurityException) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
         } else {
             startForeground(NOTIFICATION_ID, notif)
         }
@@ -110,20 +123,36 @@ class BleCallBridgeService : Service() {
         const val NOTIFICATION_ID = 4021
         const val ACTION_STOP = "com.example.action.STOP_BLE_SERVICE"
 
-        fun start(context: Context) {
+        fun hasConnectedDevicePermission(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+            val hasConnect = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) == PackageManager.PERMISSION_GRANTED
+            val hasScan = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_SCAN
+            ) == PackageManager.PERMISSION_GRANTED
+            return hasConnect || hasScan
+        }
+
+        fun start(context: Context): Boolean {
+            if (!hasConnectedDevicePermission(context)) {
+                return false
+            }
             val intent = Intent(context, BleCallBridgeService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
                 context.startService(intent)
             }
+            return true
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, BleCallBridgeService::class.java).apply {
-                action = ACTION_STOP
+            runCatching {
+                context.stopService(Intent(context, BleCallBridgeService::class.java))
             }
-            context.startService(intent)
         }
     }
 }

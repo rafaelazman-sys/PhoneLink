@@ -115,6 +115,21 @@ fun EspWifiSettingsCard(
                 }
             }
 
+            if (isBleConnected && !state.hasBleConfigChar) {
+                Surface(
+                    color = AmberPending.copy(alpha = 0.16f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Povezani ESP32-C3 še nima nove BLE WiFi/Config storitve. Naložite posodobljeno kodo (esp32_c3_kliclink.ino).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AmberPending,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
             Text(
                 text = if (state.espStatus != null) {
                     val modeTxt = if (state.espStatus.apMode) "AP način: KlicLink-Setup" else "Povezan na: ${state.espStatus.ssid}"
@@ -145,10 +160,25 @@ fun EspWifiSettingsCard(
                 }
             }
 
+            AnimatedVisibility(visible = state.espWifiScanEmpty) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "ESP32 ni zaznal bližnjih 2.4 GHz omrežij. Ime omrežja lahko vpišete ročno spodaj.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
             AnimatedVisibility(visible = state.espWifiNetworks.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "Najdena omrežja (tapnite za izbiro):",
+                        text = "Najdena omrežja (${state.espWifiNetworks.size} — tapnite za izbiro):",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -202,7 +232,7 @@ fun EspWifiSettingsCard(
                     .minimumInteractiveComponentSize()
                     .testTag("esp_wifi_save_button")
             ) {
-                Text("Shrani WiFi na ESP32 in poveži")
+                Text("Shrani WiFi in ponovno zaženi ESP32")
             }
         }
     }
@@ -273,7 +303,7 @@ fun EspResetTimersCard(
     var promptSec by remember(cfg.promptSec) { mutableIntStateOf(cfg.promptSec) }
     var holdSec by remember(cfg.holdSec) { mutableIntStateOf(cfg.holdSec) }
     var pinNum by remember(cfg.pin) { mutableIntStateOf(cfg.pin) }
-    var showFactoryResetDialog by remember { mutableStateOf(false) }
+    var factoryResetStep by remember { mutableIntStateOf(0) }
 
     val targetHost = state.espStatus?.ip?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
         ?: state.settings.manualEspIp.ifBlank { "192.168.4.1" }
@@ -364,11 +394,11 @@ fun EspResetTimersCard(
                     .minimumInteractiveComponentSize()
                     .testTag("save_esp_reset_config_button")
             ) {
-                Text("Shrani časovnike na ESP32")
+                Text("Shrani časovnike in zaženi ESP32")
             }
 
             OutlinedButton(
-                onClick = { showFactoryResetDialog = true },
+                onClick = { factoryResetStep = 1 },
                 enabled = !state.isRemoteConfigBusy,
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
                 modifier = Modifier
@@ -383,26 +413,51 @@ fun EspResetTimersCard(
         }
     }
 
-    if (showFactoryResetDialog) {
+    if (factoryResetStep == 1) {
         AlertDialog(
-            onDismissRequest = { showFactoryResetDialog = false },
-            title = { Text("Tovarniška ponastavitev ESP32-C3?") },
+            onDismissRequest = { factoryResetStep = 0 },
+            title = { Text("Potrditev 1/2: Tovarniška ponastavitev?") },
             text = {
-                Text("To bo izbrisalo shranjeno WiFi geslo, nastavitve ter vse shranjene CSV dnevnike klicev v SPIFFS pomnilniku na ESP32-C3 in napravo ponovno zagnalo v načinu KlicLink-Setup.")
+                Text("To bo izbrisalo shranjeno WiFi geslo, vse nastavitve ter vse CSV dnevnike klicev v SPIFFS pomnilniku na ESP32-C3. Želite nadaljevati?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = { factoryResetStep = 2 },
+                    colors = ButtonDefaults.buttonColors(containerColor = CoralError),
+                    modifier = Modifier.testTag("factory_reset_step1_confirm")
+                ) {
+                    Text("Nadaljuj (1/2)")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { factoryResetStep = 0 }) {
+                    Text("Prekliči")
+                }
+            }
+        )
+    }
+
+    if (factoryResetStep == 2) {
+        AlertDialog(
+            onDismissRequest = { factoryResetStep = 0 },
+            title = { Text("Zadnje opozorilo (2/2): Ste res prepričani?") },
+            text = {
+                Text("Vsi shranjeni podatki in klici na ESP32-C3 bodo NEPOVRATNO izbrisani, naprava pa se bo ponovno zagnala. Tega dejanja ni mogoče razveljaviti.")
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        showFactoryResetDialog = false
+                        factoryResetStep = 0
                         onFactoryReset(targetHost)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = CoralError)
+                    colors = ButtonDefaults.buttonColors(containerColor = CoralError),
+                    modifier = Modifier.testTag("factory_reset_step2_confirm")
                 ) {
-                    Text("Da, počisti vse")
+                    Text("DA, IZBRIŠI VSE (2/2)")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showFactoryResetDialog = false }) {
+                TextButton(onClick = { factoryResetStep = 0 }) {
                     Text("Prekliči")
                 }
             }

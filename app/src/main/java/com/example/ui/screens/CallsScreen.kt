@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,15 +24,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallMissed
 import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -59,6 +63,9 @@ import com.example.model.CallDirection
 import com.example.model.CallRecord
 import com.example.model.SyncStatus
 import com.example.ui.KlicLinkUiState
+import com.example.ui.i18n.AppStrings
+import com.example.ui.i18n.DataViewLayout
+import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.AmberPending
 import com.example.ui.theme.CoralError
 import com.example.ui.theme.EmeraldSynced
@@ -67,12 +74,20 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class CallFilter(val label: String) {
-    ALL("Vsi"),
-    MISSED("Zgrešeni"),
-    INCOMING("Prejeti"),
-    OUTGOING("Narejeni"),
-    PENDING("Čakajoči")
+private enum class CallFilter {
+    ALL,
+    MISSED,
+    INCOMING,
+    OUTGOING,
+    PENDING;
+
+    fun label(s: AppStrings): String = when (this) {
+        ALL -> s.filterAll
+        MISSED -> s.filterMissed
+        INCOMING -> s.filterIncoming
+        OUTGOING -> s.filterOutgoing
+        PENDING -> s.filterPending
+    }
 }
 
 @Composable
@@ -81,9 +96,11 @@ fun CallsScreen(
     onRefreshCalls: () -> Unit,
     onSyncAll: () -> Unit,
     onSendSingleCall: (CallRecord) -> Unit,
+    onToggleCallOrHangup: (String, String) -> Unit,
     onRequestPermissions: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val str = LocalStrings.current
     var selectedFilter by remember { mutableStateOf(CallFilter.ALL) }
     var searchQuery by remember { mutableStateOf("") }
     var inspectedCall by remember { mutableStateOf<CallRecord?>(null) }
@@ -105,157 +122,257 @@ fun CallsScreen(
         }
     }
 
-    val isConnected = state.connectionState is BleConnectionState.Connected
+    val activeCalls = remember(filteredCalls) {
+        filteredCalls.filter { it.syncStatus != SyncStatus.SYNCED }
+    }
+    val doneCalls = remember(filteredCalls) {
+        filteredCalls.filter { it.syncStatus == SyncStatus.SYNCED }
+    }
 
-    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(
+    val isConnected = state.connectionState is BleConnectionState.Connected
+    val layoutMode = DataViewLayout.fromCode(state.settings.viewLayout)
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        val useSideBySide = when (layoutMode) {
+            DataViewLayout.PORTRAIT -> false
+            DataViewLayout.LANDSCAPE -> maxWidth >= 600.dp
+            DataViewLayout.AUTO -> maxWidth >= 780.dp
+        }
+
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 840.dp),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .widthIn(max = if (useSideBySide) 1180.dp else 840.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    shape = MaterialTheme.shapes.medium
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Info,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            text = "Telefon pošlje klice na ESP32-C3 preko BLE. Tabela z dvema oknoma, kljukicami in CSV izvozom teče na ESP32 WWW vmesniku.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Išči številko ali ime...") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("calls_search_input")
-                    )
-                    IconButton(
-                        onClick = onRefreshCalls,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("refresh_calls_button")
-                    ) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Osveži dnevnik klicev")
-                    }
-                    IconButton(
-                        onClick = onSyncAll,
-                        enabled = isConnected && !state.isSyncing,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("sync_all_calls_icon_button")
-                    ) {
-                        Icon(Icons.Filled.Sync, contentDescription = "Sinhroniziraj čakajoče")
-                    }
-                }
-            }
-
-            item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                shape = MaterialTheme.shapes.medium
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CallFilter.entries.forEach { filter ->
-                        FilterChip(
-                            selected = selectedFilter == filter,
-                            onClick = { selectedFilter = filter },
-                            label = { Text(filter.label) },
-                            modifier = Modifier.testTag("filter_chip_${filter.name.lowercase()}")
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Filled.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = str.callsInfoBanner,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(str.searchPlaceholder) },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("calls_search_input")
+                )
+                IconButton(
+                    onClick = onRefreshCalls,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("refresh_calls_button")
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = str.refresh)
+                }
+                IconButton(
+                    onClick = onSyncAll,
+                    enabled = isConnected && !state.isSyncing,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("sync_all_calls_icon_button")
+                ) {
+                    Icon(Icons.Filled.Sync, contentDescription = str.syncNow)
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CallFilter.entries.forEach { filter ->
+                    FilterChip(
+                        selected = selectedFilter == filter,
+                        onClick = { selectedFilter = filter },
+                        label = { Text(filter.label(str)) },
+                        modifier = Modifier.testTag("filter_chip_${filter.name.lowercase()}")
+                    )
                 }
             }
 
             if (!state.permissions.callLog) {
-                item {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        shape = MaterialTheme.shapes.medium
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = "Ni dovoljenja za branje klicev",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = "Odobrite dostop do dnevnika klicev za samodejno pošiljanje na ESP32-C3.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Button(onClick = onRequestPermissions) {
-                                Text("Odobri dovoljenje")
-                            }
+                        Text(str.noCallPermissionTitle, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = str.noCallPermissionDesc,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(onClick = onRequestPermissions) {
+                            Text(str.grantPermission)
                         }
                     }
                 }
             } else if (filteredCalls.isEmpty()) {
-                item {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        shape = MaterialTheme.shapes.medium
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = "Ni klicev za izbrani filter.",
-                                style = MaterialTheme.typography.titleMedium
+                        Text(str.noCallsForFilter, style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = str.noCallsHint,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else if (useSideBySide) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item {
+                            SectionHeaderPill(
+                                title = str.sectionActiveCalls,
+                                count = activeCalls.size,
+                                isDoneSection = false
                             )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "Ko prejmete ali opravite klic, se prikaže tukaj in se samodejno prenese na ESP32.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        items(activeCalls, key = { it.id }) { call ->
+                            CallItemCard(
+                                call = call,
+                                strings = str,
+                                canSend = isConnected,
+                                isCallActive = state.isCallActive,
+                                isDoneStyle = false,
+                                onInspect = { inspectedCall = call },
+                                onSend = { onSendSingleCall(call) },
+                                onToggleCallOrHangup = { onToggleCallOrHangup(call.number, call.callerName) }
+                            )
+                        }
+                    }
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item {
+                            SectionHeaderPill(
+                                title = str.sectionDoneCalls,
+                                count = doneCalls.size,
+                                isDoneSection = true
+                            )
+                        }
+                        items(doneCalls, key = { it.id }) { call ->
+                            CallItemCard(
+                                call = call,
+                                strings = str,
+                                canSend = isConnected,
+                                isCallActive = state.isCallActive,
+                                isDoneStyle = true,
+                                onInspect = { inspectedCall = call },
+                                onSend = { onSendSingleCall(call) },
+                                onToggleCallOrHangup = { onToggleCallOrHangup(call.number, call.callerName) }
                             )
                         }
                     }
                 }
             } else {
-                items(filteredCalls, key = { it.id }) { call ->
-                    CallItemCard(
-                        call = call,
-                        canSend = isConnected,
-                        onInspect = { inspectedCall = call },
-                        onSend = { onSendSingleCall(call) }
-                    )
+                // Portrait-optimized stacked view: Active calls on TOP, Done calls on BOTTOM
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (activeCalls.isNotEmpty()) {
+                        item {
+                            SectionHeaderPill(
+                                title = str.sectionActiveCalls,
+                                count = activeCalls.size,
+                                isDoneSection = false
+                            )
+                        }
+                        items(activeCalls, key = { "active_${it.id}" }) { call ->
+                            CallItemCard(
+                                call = call,
+                                strings = str,
+                                canSend = isConnected,
+                                isCallActive = state.isCallActive,
+                                isDoneStyle = false,
+                                onInspect = { inspectedCall = call },
+                                onSend = { onSendSingleCall(call) },
+                                onToggleCallOrHangup = { onToggleCallOrHangup(call.number, call.callerName) }
+                            )
+                        }
+                    }
+
+                    if (doneCalls.isNotEmpty()) {
+                        item {
+                            SectionHeaderPill(
+                                title = str.sectionDoneCalls,
+                                count = doneCalls.size,
+                                isDoneSection = true
+                            )
+                        }
+                        items(doneCalls, key = { "done_${it.id}" }) { call ->
+                            CallItemCard(
+                                call = call,
+                                strings = str,
+                                canSend = isConnected,
+                                isCallActive = state.isCallActive,
+                                isDoneStyle = true,
+                                onInspect = { inspectedCall = call },
+                                onSend = { onSendSingleCall(call) },
+                                onToggleCallOrHangup = { onToggleCallOrHangup(call.number, call.callerName) }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -264,7 +381,7 @@ fun CallsScreen(
     inspectedCall?.let { call ->
         AlertDialog(
             onDismissRequest = { inspectedCall = null },
-            title = { Text("BLE JSON paket za ESP32") },
+            title = { Text(str.bleJsonTitle) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -291,12 +408,12 @@ fun CallsScreen(
                     },
                     enabled = isConnected
                 ) {
-                    Text("Pošlji na ESP32")
+                    Text(str.sendToEsp)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { inspectedCall = null }) {
-                    Text("Zapri")
+                    Text(str.close)
                 }
             }
         )
@@ -304,11 +421,50 @@ fun CallsScreen(
 }
 
 @Composable
+private fun SectionHeaderPill(
+    title: String,
+    count: Int,
+    isDoneSection: Boolean
+) {
+    val badgeColor = if (isDoneSection) EmeraldSynced else AmberPending
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = if (isDoneSection) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
+        )
+        Surface(
+            color = badgeColor.copy(alpha = 0.16f),
+            shape = RoundedCornerShape(999.dp)
+        ) {
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = badgeColor,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun CallItemCard(
     call: CallRecord,
+    strings: AppStrings,
     canSend: Boolean,
+    isCallActive: Boolean,
+    isDoneStyle: Boolean,
     onInspect: () -> Unit,
-    onSend: () -> Unit
+    onSend: () -> Unit,
+    onToggleCallOrHangup: () -> Unit
 ) {
     val dirIcon = when (call.direction) {
         CallDirection.INCOMING -> Icons.AutoMirrored.Filled.CallReceived
@@ -328,7 +484,13 @@ private fun CallItemCard(
     }
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isDoneStyle) {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        ),
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier
             .fillMaxWidth()
@@ -354,7 +516,7 @@ private fun CallItemCard(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = dirIcon,
-                            contentDescription = call.direction.labelSl,
+                            contentDescription = strings.directionLabel(call.direction),
                             tint = dirColor,
                             modifier = Modifier.size(20.dp)
                         )
@@ -370,9 +532,9 @@ private fun CallItemCard(
                     )
                     Text(
                         text = call.number,
-                        style = MaterialTheme.typography.bodyMedium.copy(
+                        style = MaterialTheme.typography.bodyLarge.copy(
                             fontFamily = JetBrainsMonoFontFamily,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.SemiBold
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -400,7 +562,7 @@ private fun CallItemCard(
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Text(
-                                    text = call.syncStatus.labelSl,
+                                    text = strings.syncStatusLabel(call.syncStatus),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = syncColor
                                 )
@@ -410,18 +572,33 @@ private fun CallItemCard(
                 }
             }
 
-            IconButton(
-                onClick = onSend,
-                enabled = canSend,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("send_call_${call.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Send,
-                    contentDescription = "Pošlji klic na ESP32",
-                    tint = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onToggleCallOrHangup,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("toggle_call_${call.id}")
+                ) {
+                    Icon(
+                        imageVector = if (isCallActive) Icons.Filled.CallEnd else Icons.Filled.Call,
+                        contentDescription = if (isCallActive) strings.hangupAction else strings.callAction,
+                        tint = if (isCallActive) CoralError else EmeraldSynced
+                    )
+                }
+
+                IconButton(
+                    onClick = onSend,
+                    enabled = canSend,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("send_call_${call.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = strings.sendCallDesc,
+                        tint = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }

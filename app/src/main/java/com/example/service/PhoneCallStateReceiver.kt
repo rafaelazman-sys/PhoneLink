@@ -11,9 +11,7 @@ class PhoneCallStateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
         val state = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
-        if (state == TelephonyManager.EXTRA_STATE_IDLE) {
-            KlicLinkContainer.init(context.applicationContext)
-            KlicLinkContainer.syncCoordinator.onPhoneCallEnded()
-        }
+        KlicLinkContainer.init(context.applicationContext)
+        KlicLinkContainer.syncCoordinator.onPhoneCallStateChanged(state)
     }
 }

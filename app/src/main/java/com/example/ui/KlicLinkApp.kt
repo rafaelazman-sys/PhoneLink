@@ -1,7 +1,10 @@
 package com.example.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -31,6 +34,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,7 +42,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -50,7 +53,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.R
+import com.example.ui.i18n.AppStrings
+import com.example.ui.i18n.AppStringsCatalog
+import com.example.ui.i18n.LocalStrings
 import com.example.ui.screens.CallsScreen
 import com.example.ui.screens.ConnectionScreen
 import com.example.ui.screens.Esp32SetupScreen
@@ -63,16 +68,16 @@ const val ROUTE_SETTINGS = "settings"
 
 private data class NavDestination(
     val route: String,
-    val labelRes: Int,
+    val labelSelector: (AppStrings) -> String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 )
 
 private val DESTINATIONS = listOf(
-    NavDestination(ROUTE_CONNECTION, R.string.nav_connection, Icons.Filled.Bluetooth, Icons.Outlined.Bluetooth),
-    NavDestination(ROUTE_CALLS, R.string.nav_calls, Icons.Filled.Call, Icons.Outlined.Call),
-    NavDestination(ROUTE_ESP32, R.string.nav_esp32, Icons.Filled.DeveloperBoard, Icons.Outlined.DeveloperBoard),
-    NavDestination(ROUTE_SETTINGS, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings)
+    NavDestination(ROUTE_CONNECTION, { it.navConnection }, Icons.Filled.Bluetooth, Icons.Outlined.Bluetooth),
+    NavDestination(ROUTE_CALLS, { it.navCalls }, Icons.Filled.Call, Icons.Outlined.Call),
+    NavDestination(ROUTE_ESP32, { it.navEsp32 }, Icons.Filled.DeveloperBoard, Icons.Outlined.DeveloperBoard),
+    NavDestination(ROUTE_SETTINGS, { it.navSettings }, Icons.Filled.Settings, Icons.Outlined.Settings)
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -81,16 +86,26 @@ fun KlicLinkApp(
     viewModel: MainViewModel = viewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val strings = remember(state.settings.appLanguage) {
+        AppStringsCatalog.forCode(state.settings.appLanguage)
+    }
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_CONNECTION
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         viewModel.onPermissionsChanged()
+    }
+
+    LaunchedEffect(Unit) {
+        if (!state.permissions.allRecommendedGranted) {
+            permissionLauncher.launch(viewModel.requiredPermissionsList())
+        }
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -130,79 +145,81 @@ fun KlicLinkApp(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 840.dp
+    CompositionLocalProvider(LocalStrings provides strings) {
+        val str = LocalStrings.current
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useRail = maxWidth >= 840.dp
 
-        Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            topBar = {
-                CenterAlignedTopAppBar(
-                    title = {
-                        val titleText = when (currentRoute) {
-                            ROUTE_CALLS -> stringResource(R.string.nav_calls)
-                            ROUTE_ESP32 -> stringResource(R.string.nav_esp32)
-                            ROUTE_SETTINGS -> stringResource(R.string.nav_settings)
-                            else -> stringResource(R.string.app_name)
-                        }
-                        Text(
-                            text = titleText,
-                            style = MaterialTheme.typography.titleLarge
+            Scaffold(
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                topBar = {
+                    CenterAlignedTopAppBar(
+                        title = {
+                            val titleText = when (currentRoute) {
+                                ROUTE_CALLS -> str.navCalls
+                                ROUTE_ESP32 -> str.navEsp32
+                                ROUTE_SETTINGS -> str.navSettings
+                                else -> "KlicLink"
+                            }
+                            Text(
+                                text = titleText,
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                        },
+                        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background
                         )
-                    },
-                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background
                     )
-                )
-            },
-            bottomBar = {
-                if (!useRail) {
-                    NavigationBar {
-                        DESTINATIONS.forEach { dest ->
-                            val selected = currentRoute == dest.route
-                            val label = stringResource(dest.labelRes)
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { navigateTo(dest.route) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                        contentDescription = label
-                                    )
-                                },
-                                label = { Text(label) },
-                                modifier = Modifier.testTag("nav_${dest.route}")
-                            )
+                },
+                bottomBar = {
+                    if (!useRail) {
+                        NavigationBar {
+                            DESTINATIONS.forEach { dest ->
+                                val selected = currentRoute == dest.route
+                                val label = dest.labelSelector(str)
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateTo(dest.route) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = label
+                                        )
+                                    },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("nav_${dest.route}")
+                                )
+                            }
                         }
                     }
                 }
-            }
-        ) { innerPadding ->
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                if (useRail) {
-                    NavigationRail {
-                        DESTINATIONS.forEach { dest ->
-                            val selected = currentRoute == dest.route
-                            val label = stringResource(dest.labelRes)
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { navigateTo(dest.route) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                        contentDescription = label
-                                    )
-                                },
-                                label = { Text(label) },
-                                modifier = Modifier.testTag("rail_${dest.route}")
-                            )
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (useRail) {
+                        NavigationRail {
+                            DESTINATIONS.forEach { dest ->
+                                val selected = currentRoute == dest.route
+                                val label = dest.labelSelector(str)
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { navigateTo(dest.route) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = label
+                                        )
+                                    },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("rail_${dest.route}")
+                                )
+                            }
                         }
                     }
-                }
 
                 NavHost(
                     navController = navController,
@@ -222,6 +239,7 @@ fun KlicLinkApp(
                             onSyncNow = viewModel::syncNow,
                             onSendTestPacket = viewModel::sendTestPacket,
                             onSyncClock = viewModel::syncClock,
+                            onRefreshStatus = viewModel::refreshEspStatus,
                             onBluetoothEnableReturn = viewModel::refreshBluetoothState
                         )
                     }
@@ -231,6 +249,7 @@ fun KlicLinkApp(
                             onRefreshCalls = viewModel::refreshCalls,
                             onSyncAll = viewModel::syncNow,
                             onSendSingleCall = viewModel::sendSingleCall,
+                            onToggleCallOrHangup = viewModel::toggleCallOrHangup,
                             onRequestPermissions = {
                                 permissionLauncher.launch(viewModel.requiredPermissionsList())
                             }
@@ -244,7 +263,13 @@ fun KlicLinkApp(
                             onSaveWifi = viewModel::saveEspWifi,
                             onSaveResetConfig = viewModel::saveEspResetConfig,
                             onFactoryReset = viewModel::triggerEspFactoryReset,
-                            onRefreshViaHttp = viewModel::refreshEspSettingsViaHttp
+                            onRefreshViaHttp = viewModel::refreshEspSettingsViaHttp,
+                            onSyncClock = viewModel::syncClock,
+                            onSaveSmsConfig = viewModel::saveSmsForwardConfig,
+                            onSendTestSms = viewModel::sendTestForwardedSms,
+                            onRequestPermissions = {
+                                permissionLauncher.launch(viewModel.requiredPermissionsList())
+                            }
                         )
                     }
                     composable(ROUTE_SETTINGS) {
@@ -254,18 +279,34 @@ fun KlicLinkApp(
                             onSetAutoReconnect = viewModel::setAutoReconnect,
                             onSetBackgroundService = viewModel::setBackgroundService,
                             onSetDirectionFilters = viewModel::setDirectionFilters,
+                            onSetViewLayout = viewModel::setViewLayout,
+                            onSetAppLanguage = viewModel::setAppLanguage,
+                            onSetEspLanguage = viewModel::setEspLanguage,
+                            onSaveAutoDoneConfig = viewModel::saveAutoDoneConfig,
                             onSyncClock = viewModel::syncClock,
                             onScanWifi = viewModel::scanEspWifi,
                             onSaveWifi = viewModel::saveEspWifi,
+                            onSaveDeviceConfig = viewModel::saveEspDeviceConfig,
+                            onRebootEsp = viewModel::rebootEsp,
+                            onRefreshStatus = viewModel::refreshEspStatus,
                             onSaveResetConfig = viewModel::saveEspResetConfig,
                             onFactoryReset = viewModel::triggerEspFactoryReset,
+                            onSaveSmsConfig = viewModel::saveSmsForwardConfig,
+                            onSendTestSms = viewModel::sendTestForwardedSms,
                             onRequestPermissions = {
                                 permissionLauncher.launch(viewModel.requiredPermissionsList())
+                            },
+                            onOpenWebUi = { ip ->
+                                val url = if (ip.startsWith("http")) ip else "http://$ip/"
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                }
                             }
                         )
                     }
                 }
             }
+        }
         }
     }
 }

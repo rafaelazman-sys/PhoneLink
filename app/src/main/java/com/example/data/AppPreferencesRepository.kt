@@ -22,14 +22,23 @@ data class AppSettings(
     val syncedCallIds: Set<String> = emptySet(),
     val autoSyncEnabled: Boolean = true,
     val autoReconnectEnabled: Boolean = true,
-    val backgroundServiceEnabled: Boolean = false,
+    val backgroundServiceEnabled: Boolean = true,
     val syncIncoming: Boolean = true,
     val syncMissed: Boolean = true,
     val syncOutgoing: Boolean = true,
     val manualEspIp: String = "",
     val espResetPin: Int = 9,
     val espResetPromptSec: Int = 3,
-    val espResetHoldSec: Int = 5
+    val espResetHoldSec: Int = 5,
+    val smsForwardEnabled: Boolean = false,
+    val smsForwardNumber: String = "",
+    val smsIncludeSender: Boolean = true,
+    val smsKeywordFilter: String = "",
+    val autoDoneEnabled: Boolean = true,
+    val autoDoneSec: Int = 120,
+    val appLanguage: String = "en",
+    val espLanguage: String = "en",
+    val viewLayout: String = "portrait"
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -49,6 +58,15 @@ class AppPreferencesRepository(private val context: Context) {
         val ESP_RESET_PIN = intPreferencesKey("esp_reset_pin")
         val ESP_RESET_PROMPT_SEC = intPreferencesKey("esp_reset_prompt_sec")
         val ESP_RESET_HOLD_SEC = intPreferencesKey("esp_reset_hold_sec")
+        val SMS_FWD_ENABLED = booleanPreferencesKey("sms_fwd_enabled")
+        val SMS_FWD_NUMBER = stringPreferencesKey("sms_fwd_number")
+        val SMS_INCLUDE_SENDER = booleanPreferencesKey("sms_include_sender")
+        val SMS_KEYWORD_FILTER = stringPreferencesKey("sms_keyword_filter")
+        val AUTO_DONE_ENABLED = booleanPreferencesKey("auto_done_enabled")
+        val AUTO_DONE_SEC = intPreferencesKey("auto_done_sec")
+        val APP_LANGUAGE = stringPreferencesKey("app_language")
+        val ESP_LANGUAGE = stringPreferencesKey("esp_language")
+        val VIEW_LAYOUT = stringPreferencesKey("view_layout")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -59,14 +77,23 @@ class AppPreferencesRepository(private val context: Context) {
             syncedCallIds = prefs[Keys.SYNCED_IDS] ?: emptySet(),
             autoSyncEnabled = prefs[Keys.AUTO_SYNC] ?: true,
             autoReconnectEnabled = prefs[Keys.AUTO_RECONNECT] ?: true,
-            backgroundServiceEnabled = prefs[Keys.BG_SERVICE] ?: false,
+            backgroundServiceEnabled = prefs[Keys.BG_SERVICE] ?: true,
             syncIncoming = prefs[Keys.SYNC_INCOMING] ?: true,
             syncMissed = prefs[Keys.SYNC_MISSED] ?: true,
             syncOutgoing = prefs[Keys.SYNC_OUTGOING] ?: true,
             manualEspIp = prefs[Keys.MANUAL_ESP_IP] ?: "",
             espResetPin = (prefs[Keys.ESP_RESET_PIN] ?: 9).coerceIn(0, 21),
             espResetPromptSec = (prefs[Keys.ESP_RESET_PROMPT_SEC] ?: 3).coerceIn(0, 30),
-            espResetHoldSec = (prefs[Keys.ESP_RESET_HOLD_SEC] ?: 5).coerceIn(1, 30)
+            espResetHoldSec = (prefs[Keys.ESP_RESET_HOLD_SEC] ?: 5).coerceIn(1, 30),
+            smsForwardEnabled = prefs[Keys.SMS_FWD_ENABLED] ?: false,
+            smsForwardNumber = prefs[Keys.SMS_FWD_NUMBER] ?: "",
+            smsIncludeSender = prefs[Keys.SMS_INCLUDE_SENDER] ?: true,
+            smsKeywordFilter = prefs[Keys.SMS_KEYWORD_FILTER] ?: "",
+            autoDoneEnabled = prefs[Keys.AUTO_DONE_ENABLED] ?: true,
+            autoDoneSec = (prefs[Keys.AUTO_DONE_SEC] ?: 120).coerceIn(1, 300),
+            appLanguage = prefs[Keys.APP_LANGUAGE] ?: "en",
+            espLanguage = prefs[Keys.ESP_LANGUAGE] ?: "en",
+            viewLayout = prefs[Keys.VIEW_LAYOUT] ?: "portrait"
         )
     }
 
@@ -124,5 +151,38 @@ class AppPreferencesRepository(private val context: Context) {
             it[Keys.ESP_RESET_PROMPT_SEC] = promptSec.coerceIn(0, 30)
             it[Keys.ESP_RESET_HOLD_SEC] = holdSec.coerceIn(1, 30)
         }
+    }
+
+    suspend fun setSmsForwardConfig(
+        enabled: Boolean,
+        targetNumber: String,
+        includeSender: Boolean,
+        keywordFilter: String
+    ) {
+        context.dataStore.edit {
+            it[Keys.SMS_FWD_ENABLED] = enabled
+            it[Keys.SMS_FWD_NUMBER] = targetNumber.trim()
+            it[Keys.SMS_INCLUDE_SENDER] = includeSender
+            it[Keys.SMS_KEYWORD_FILTER] = keywordFilter.trim()
+        }
+    }
+
+    suspend fun setAutoDoneConfig(enabled: Boolean, thresholdSec: Int) {
+        context.dataStore.edit {
+            it[Keys.AUTO_DONE_ENABLED] = enabled
+            it[Keys.AUTO_DONE_SEC] = thresholdSec.coerceIn(1, 300)
+        }
+    }
+
+    suspend fun setAppLanguage(langCode: String) {
+        context.dataStore.edit { it[Keys.APP_LANGUAGE] = langCode.trim().lowercase() }
+    }
+
+    suspend fun setEspLanguage(langCode: String) {
+        context.dataStore.edit { it[Keys.ESP_LANGUAGE] = langCode.trim().lowercase() }
+    }
+
+    suspend fun setViewLayout(layoutCode: String) {
+        context.dataStore.edit { it[Keys.VIEW_LAYOUT] = layoutCode.trim().lowercase() }
     }
 }

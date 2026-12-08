@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.telecom.TelecomManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.example.KlicLinkContainer
 import com.example.R
 
 data class DialAttemptResult(
@@ -39,10 +40,25 @@ object PhoneDialer {
     }
 
     @SuppressLint("MissingPermission")
+    fun isTelecomInCall(context: Context): Boolean {
+        val hasPhoneState = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_PHONE_STATE
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPhoneState) return false
+        return runCatching {
+            val tm = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+            @Suppress("DEPRECATION")
+            tm?.isInCall ?: false
+        }.getOrDefault(false)
+    }
+
+    @SuppressLint("MissingPermission")
     fun dialNumber(context: Context, rawNumber: String, callerName: String = ""): DialAttemptResult {
+        val str = KlicLinkContainer.currentStrings()
         val number = sanitizePhoneNumber(rawNumber)
         if (number.isEmpty()) {
-            return DialAttemptResult(false, "Neveljavna telefonska številka s spleta.")
+            return DialAttemptResult(false, str.msgInvalidPhone)
         }
 
         val label = if (callerName.isNotBlank()) "$callerName ($number)" else number
@@ -64,7 +80,7 @@ object PhoneDialer {
             }.getOrDefault(false)
 
             if (placedViaTelecom) {
-                return DialAttemptResult(true, "Kličem s spleta: $label")
+                return DialAttemptResult(true, "${str.msgDialingPrefix} $label")
             }
 
             val placedViaIntent = runCatching {
@@ -76,7 +92,7 @@ object PhoneDialer {
             }.getOrDefault(false)
 
             if (placedViaIntent) {
-                return DialAttemptResult(true, "Kličem s spleta: $label")
+                return DialAttemptResult(true, "${str.msgDialingPrefix} $label")
             }
         }
 
@@ -91,11 +107,37 @@ object PhoneDialer {
         return DialAttemptResult(
             placedDirectly = false,
             message = if (hasCallPermission) {
-                "Klic pripravljen v obvestilu: $label"
+                "${str.msgDialNotificationPrefix} $label"
             } else {
-                "Številka $label pripravljena (odobrite dovoljenje za klicanje za takojšen klic)."
+                "${str.msgDialGrantNeeded} $label"
             }
         )
+    }
+
+    @SuppressLint("MissingPermission")
+    fun endActiveCall(context: Context): DialAttemptResult {
+        val str = KlicLinkContainer.currentStrings()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return DialAttemptResult(false, str.msgHangupRequiresAndroid9)
+        }
+        val hasAnswerPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ANSWER_PHONE_CALLS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasAnswerPerm) {
+            return DialAttemptResult(false, str.msgHangupPermMissing)
+        }
+        val tm = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+        val ended = runCatching {
+            @Suppress("DEPRECATION")
+            tm?.endCall() ?: false
+        }.getOrDefault(false)
+
+        return if (ended) {
+            DialAttemptResult(true, str.msgCallEnded)
+        } else {
+            DialAttemptResult(false, str.msgNoActiveCall)
+        }
     }
 
     private fun postDialNotification(context: Context, number: String, label: String) {

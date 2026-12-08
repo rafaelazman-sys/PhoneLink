@@ -62,12 +62,37 @@ data class EspStatusInfo(
     val ip: String = "",
     val dns: String = "",
     val apMode: Boolean = false,
+    val wifiConnected: Boolean = false,
+    val bleConnected: Boolean = false,
+    val wifiRssi: Int = 0,
     val ssid: String = "",
+    val uptimeSec: Long = 0L,
+    val espTime: String = "",
+    val dstLabel: String = "",
+    val spiffsUsedPct: Int = 0,
+    val smsEnabled: Boolean = false,
+    val smsTarget: String = "",
     val pendingCount: Int = 0,
     val doneCount: Int = 0,
     val resetPin: Int = 9,
     val resetPromptSec: Int = 3,
-    val resetHoldSec: Int = 5
+    val resetHoldSec: Int = 5,
+    val lastStatusNote: String = "",
+    val deviceName: String = "KlicLink-ESP32C3",
+    val hostname: String = "kliclink",
+    val tzPosix: String = "CET-1CEST,M3.5.0,M10.5.0/3",
+    val oledMode: String = "72x40",
+    val autoDoneEnabled: Boolean = true,
+    val autoDoneSec: Int = 120,
+    val lang: String = "en",
+    val layout: String = "portrait"
+)
+
+data class EspDeviceConfig(
+    val deviceName: String = "KlicLink-ESP32C3",
+    val hostname: String = "kliclink",
+    val tzPosix: String = "CET-1CEST,M3.5.0,M10.5.0/3",
+    val oledMode: String = "72x40"
 )
 
 data class EspWifiNetwork(
@@ -85,6 +110,27 @@ data class EspResetConfig(
 data class DialRequest(
     val number: String,
     val callerName: String = ""
+)
+
+data class TestSmsRequest(
+    val targetNumber: String = "",
+    val includeSender: Boolean? = null,
+    val keywordFilter: String? = null
+)
+
+data class SmsForwardConfig(
+    val enabled: Boolean = false,
+    val targetNumber: String = "",
+    val includeSender: Boolean = true,
+    val keywordFilter: String = ""
+)
+
+data class SmsForwardLogEntry(
+    val sender: String,
+    val target: String,
+    val preview: String,
+    val timestampSec: Long,
+    val success: Boolean
 )
 
 object BleProtocol {

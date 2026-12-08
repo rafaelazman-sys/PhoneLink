@@ -74,10 +74,10 @@ import com.example.model.BleConnectionState
 import com.example.model.BleDeviceItem
 import com.example.model.SyncStatus
 import com.example.ui.KlicLinkUiState
+import com.example.ui.components.EspLiveStatusCard
 import com.example.ui.theme.AmberPending
 import com.example.ui.theme.CoralError
 import com.example.ui.theme.EmeraldSynced
-import com.example.ui.theme.JetBrainsMonoFontFamily
 
 @Composable
 fun ConnectionScreen(
@@ -90,6 +90,7 @@ fun ConnectionScreen(
     onSyncNow: () -> Unit,
     onSendTestPacket: () -> Unit,
     onSyncClock: () -> Unit,
+    onRefreshStatus: (String) -> Unit,
     onBluetoothEnableReturn: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -130,7 +131,7 @@ fun ConnectionScreen(
                 )
             }
 
-            if (!state.permissions.allCoreGranted || !state.permissions.callPhone) {
+            if (!state.permissions.allCoreGranted || !state.permissions.callPhone || !state.permissions.smsGranted) {
                 item {
                     PermissionsCard(
                         state = state,
@@ -197,19 +198,18 @@ fun ConnectionScreen(
                 )
             }
 
-            if (state.espStatus != null || state.connectionState is BleConnectionState.Connected) {
-                item {
-                    EspTelemetryCard(
-                        state = state,
-                        onSyncClock = onSyncClock,
-                        onOpenWebUi = { ip ->
-                            val url = if (ip.startsWith("http")) ip else "http://$ip/"
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                            }
+            item {
+                EspLiveStatusCard(
+                    state = state,
+                    onRefreshStatus = onRefreshStatus,
+                    onSyncClock = onSyncClock,
+                    onOpenWebUi = { ip ->
+                        val url = if (ip.startsWith("http")) ip else "http://$ip/"
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                         }
-                    )
-                }
+                    }
+                )
             }
 
             item {
@@ -461,6 +461,7 @@ private fun PermissionsCard(
             PermissionBadgeRow("Stanje telefona (zaznava konca klica)", p.phoneState)
             PermissionBadgeRow("Imenik (ime klicatelja)", p.contacts)
             PermissionBadgeRow("Klicanje s spletnega vmesnika (CALL_PHONE)", p.callPhone)
+            PermissionBadgeRow("Posredovanje SMS sporočil (RECEIVE/SEND_SMS)", p.smsGranted)
             Spacer(Modifier.height(4.dp))
             Button(
                 onClick = onRequestPermissions,
@@ -556,164 +557,6 @@ private fun QuickActionsRow(
             Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(17.dp))
             Spacer(Modifier.width(8.dp))
             Text("Pošlji testni paket na ESP32 (preverjanje tabele)")
-        }
-    }
-}
-
-@Composable
-private fun EspTelemetryCard(
-    state: KlicLinkUiState,
-    onSyncClock: () -> Unit,
-    onOpenWebUi: (String) -> Unit
-) {
-    val esp = state.espStatus
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Filled.DeveloperBoard,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Stanje ESP32-C3 WWW strežnika", style = MaterialTheme.typography.titleMedium)
-                }
-                Icon(
-                    imageVector = Icons.Filled.Refresh,
-                    contentDescription = "Sinhroniziraj uro",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clickable { onSyncClock() }
-                        .testTag("sync_clock_icon_button")
-                )
-            }
-
-            if (esp != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    StatBox(
-                        label = "WiFi Omrežje",
-                        value = if (esp.apMode) "AP: ${esp.ssid}" else esp.ssid.ifBlank { "Ni WiFi" },
-                        modifier = Modifier.weight(1f)
-                    )
-                    StatBox(
-                        label = "IP naslov",
-                        value = esp.ip.ifBlank { "0.0.0.0" },
-                        mono = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                StatBox(
-                    label = "DNS ime (brskalnik)",
-                    value = "http://${esp.dns.ifBlank { "kliclink.local" }}",
-                    mono = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    StatBox(
-                        label = "Čaka povratni klic",
-                        value = "${esp.pendingCount}",
-                        accent = AmberPending,
-                        modifier = Modifier.weight(1f)
-                    )
-                    StatBox(
-                        label = "Opravljeno (sivo)",
-                        value = "${esp.doneCount}",
-                        accent = EmeraldSynced,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                StatBox(
-                    label = "Reset gumb ob zagonu (GPIO ${esp.resetPin})",
-                    value = "Poziv: ${esp.resetPromptSec} s  |  Držanje: ${esp.resetHoldSec} s",
-                    mono = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (esp.ip.isNotBlank() && esp.ip != "0.0.0.0") {
-                        OutlinedButton(
-                            onClick = { onOpenWebUi(esp.ip) },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Odpri IP")
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = { onOpenWebUi(esp.dns.ifBlank { "kliclink.local" }) },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Odpri DNS")
-                    }
-                }
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Čakam telemetrijo WiFi IP iz ESP32-C3...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatBox(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
-    mono: Boolean = false,
-    accent: Color? = null
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = MaterialTheme.shapes.small,
-        modifier = modifier
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = value,
-                style = if (mono) MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFontFamily)
-                else MaterialTheme.typography.titleMedium,
-                color = accent ?: MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }

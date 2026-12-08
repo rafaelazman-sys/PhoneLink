@@ -72,6 +72,10 @@ static char g_tz[64] = DEFAULT_TZ_POSIX;
 static int g_reset_pin = 9;
 static int g_reset_prompt_sec = 3;
 static int g_reset_hold_sec = 5;
+static int g_sms_enabled = 0;
+static char g_sms_num[32] = "";
+static int g_sms_inc_sender = 1;
+static char g_sms_filter[64] = "";
 static uint8_t g_oled_buf[128 * 8];
 static uint16_t g_status_val_handle = 0;
 
@@ -216,6 +220,10 @@ static void load_nvs_cfg(void) {
         if (nvs_get_i32(h, "rst_pin", &v) == ESP_OK && v >= 0 && v <= 21) g_reset_pin = v;
         if (nvs_get_i32(h, "rst_prompt", &v) == ESP_OK && v >= 0 && v <= 30) g_reset_prompt_sec = v;
         if (nvs_get_i32(h, "rst_hold", &v) == ESP_OK && v >= 1 && v <= 30) g_reset_hold_sec = v;
+        if (nvs_get_i32(h, "sms_en", &v) == ESP_OK) g_sms_enabled = (v != 0);
+        if (nvs_get_i32(h, "sms_inc", &v) == ESP_OK) g_sms_inc_sender = (v != 0);
+        l = sizeof(g_sms_num); nvs_get_str(h, "sms_num", g_sms_num, &l);
+        l = sizeof(g_sms_filter); nvs_get_str(h, "sms_flt", g_sms_filter, &l);
         nvs_close(h);
     }
 }
@@ -228,6 +236,10 @@ static void save_nvs_cfg(void) {
         nvs_set_i32(h, "rst_pin", g_reset_pin);
         nvs_set_i32(h, "rst_prompt", g_reset_prompt_sec);
         nvs_set_i32(h, "rst_hold", g_reset_hold_sec);
+        nvs_set_i32(h, "sms_en", g_sms_enabled);
+        nvs_set_i32(h, "sms_inc", g_sms_inc_sender);
+        nvs_set_str(h, "sms_num", g_sms_num);
+        nvs_set_str(h, "sms_flt", g_sms_filter);
         nvs_commit(h);
         nvs_close(h);
     }
@@ -383,14 +395,27 @@ static void nimble_task(void *p) { nimble_port_run(); nimble_port_freertos_deini
 
 // ---------------- HTTP Strežnik (IDF 4.x esp_http_server) ----------------
 static esp_err_t http_root(httpd_req_t *req) {
-    char html[512];
+    char html[768];
     snprintf(html, sizeof(html),
              "<!DOCTYPE html><html><meta charset='utf-8'><body>"
              "<h2>KlicLink ESP32-C3 (IDF 4.x)</h2>"
              "<p>IP: %s | DNS: http://%s.local</p>"
-             "<p><a href='/export'>Prenesi danasnji CSV</a></p>"
-             "</body></html>", g_ip_str, g_hostname);
+             "<p>SMS posredovanje: %s -> %s</p>"
+             "<p><a href='/export'>Prenesi danasnji CSV</a> | <a href='/api/settings'>Nastavitve JSON</a></p>"
+             "</body></html>",
+             g_ip_str, g_hostname, g_sms_enabled ? "VKLOPLJENO" : "IZKLOPLJENO", g_sms_num);
     return httpd_resp_send(req, html, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t http_settings_get(httpd_req_t *req) {
+    char json[384];
+    snprintf(json, sizeof(json),
+             "{\"wifiSsid\":\"%s\",\"ip\":\"%s\",\"resetPin\":%d,\"resetPromptSec\":%d,\"resetHoldSec\":%d,"
+             "\"smsFwdEnabled\":%s,\"smsFwdNum\":\"%s\",\"smsIncludeSender\":%s,\"smsFilter\":\"%s\"}",
+             g_ssid, g_ip_str, g_reset_pin, g_reset_prompt_sec, g_reset_hold_sec,
+             g_sms_enabled ? "true" : "false", g_sms_num, g_sms_inc_sender ? "true" : "false", g_sms_filter);
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    return httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
 }
 
 static esp_err_t http_export(httpd_req_t *req) {
@@ -413,8 +438,10 @@ static void start_http_server(void) {
     if (httpd_start(&srv, &cfg) == ESP_OK) {
         httpd_uri_t u1 = { .uri = "/", .method = HTTP_GET, .handler = http_root };
         httpd_uri_t u2 = { .uri = "/export", .method = HTTP_GET, .handler = http_export };
+        httpd_uri_t u3 = { .uri = "/api/settings", .method = HTTP_GET, .handler = http_settings_get };
         httpd_register_uri_handler(srv, &u1);
         httpd_register_uri_handler(srv, &u2);
+        httpd_register_uri_handler(srv, &u3);
     }
 }
 

@@ -54,9 +54,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.model.BleProtocol
+import com.example.model.SmsForwardConfig
 import com.example.ui.KlicLinkUiState
+import com.example.ui.components.EspLiveStatusCard
 import com.example.ui.components.EspResetTimersCard
 import com.example.ui.components.EspWifiSettingsCard
+import com.example.ui.components.SmsForwardingCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
 @Composable
@@ -68,6 +71,10 @@ fun Esp32SetupScreen(
     onSaveResetConfig: (Int, Int, Int, String) -> Unit,
     onFactoryReset: (String) -> Unit,
     onRefreshViaHttp: (String) -> Unit,
+    onSyncClock: () -> Unit,
+    onSaveSmsConfig: (SmsForwardConfig, String) -> Unit,
+    onSendTestSms: (SmsForwardConfig) -> Unit,
+    onRequestPermissions: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -104,6 +111,20 @@ fun Esp32SetupScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item {
+                EspLiveStatusCard(
+                    state = state,
+                    onRefreshStatus = onRefreshViaHttp,
+                    onSyncClock = onSyncClock,
+                    onOpenWebUi = { ip ->
+                        val url = if (ip.startsWith("http")) ip else "http://$ip/"
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }
+                    }
+                )
+            }
+
+            item {
                 EspWifiSettingsCard(
                     state = state,
                     onScanWifi = onScanWifi,
@@ -116,6 +137,15 @@ fun Esp32SetupScreen(
                     state = state,
                     onSaveResetConfig = onSaveResetConfig,
                     onFactoryReset = onFactoryReset
+                )
+            }
+
+            item {
+                SmsForwardingCard(
+                    state = state,
+                    onSaveSmsConfig = onSaveSmsConfig,
+                    onSendTestSms = onSendTestSms,
+                    onRequestPermissions = onRequestPermissions
                 )
             }
 
@@ -138,7 +168,7 @@ fun Esp32SetupScreen(
                             Text("Odpri ESP32-C3 WWW vmesnik", style = MaterialTheme.typography.titleMedium)
                         }
                         Text(
-                            text = "Na malem C3 OLED zaslonu sta prikazana IP naslov in DNS ime (http://$detectedDns). Za prvi zagon WiFi skenerja se povežite na AP KlicLink-Setup (192.168.4.1).",
+                            text = "Na malem C3 OLED zaslonu sta prikazana IP naslov in DNS ime (http://$detectedDns). Za nastavitev WiFi povežite telefon z ESP32-C3 prek BLE v zavihku Nastavitve → ESP32 WiFi.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -244,7 +274,7 @@ fun Esp32SetupScreen(
                             text = if (useIdfCode) {
                                 "Nativna ESP-IDF v4.x C koda (NimBLE + I2C SSD1306 OLED na GPIO 5/6 + mDNS kliclink.local + POSIX TZ zimski/letni čas + SPIFFS CSV + esp_http_server). V CMakeLists.txt vključite nvs_flash, esp_wifi, esp_http_server, spiffs, mdns, bt."
                             } else {
-                                "Arduino koda združljiva z Arduino-ESP32 Core 4.0.0 (<BLE.h>) ter 2.x/3.x (NimBLE/BLEDevice). Vključuje vgrajen SSD1306 OLED gonilnik (72x40 0.42\" in 128x64), mDNS kliclink.local, samodejni zimski/letni čas (CET/CEST), Captive Portal ter dvodelni WWW vmesnik."
+                                "Nativna Arduino-ESP32 Core 4.0.0 koda izključno z vgrajenimi knjižnicami (<BLE.h>, WiFi, WebServer, DNSServer, ESPmDNS, Wire, SPIFFS — brez NimBLE). Vključuje OLED (72x40 / 128x64), mDNS kliclink.local, zimski/letni čas, SMS posredovanje, Click-to-Call in reset gumb."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -1,7 +1,11 @@
 package com.example.ble
 
+import com.example.model.EspDeviceConfig
 import com.example.model.EspResetConfig
+import com.example.model.EspStatusInfo
 import com.example.model.EspWifiNetwork
+import com.example.model.SmsForwardConfig
+import com.example.model.SmsForwardLogEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -15,7 +19,10 @@ import java.net.URL
 data class EspRemoteSettingsResult(
     val wifiSsid: String,
     val ip: String,
-    val resetConfig: EspResetConfig
+    val resetConfig: EspResetConfig,
+    val smsConfig: SmsForwardConfig,
+    val deviceConfig: EspDeviceConfig,
+    val statusInfo: EspStatusInfo
 )
 
 object EspHttpClient {
@@ -67,14 +74,62 @@ object EspHttpClient {
         runCatching {
             val raw = requestText("${normalizeBaseUrl(host)}/api/settings", method = "GET")
             val obj = JSONObject(raw)
+            val resetCfg = EspResetConfig(
+                pin = obj.optInt("resetPin", 9).coerceIn(0, 21),
+                promptSec = obj.optInt("resetPromptSec", 3).coerceIn(0, 30),
+                holdSec = obj.optInt("resetHoldSec", 5).coerceIn(1, 30)
+            )
+            val smsCfg = SmsForwardConfig(
+                enabled = obj.optBoolean("smsFwdEnabled", false),
+                targetNumber = obj.optString("smsFwdNum", "").trim(),
+                includeSender = obj.optBoolean("smsIncludeSender", true),
+                keywordFilter = obj.optString("smsFilter", "").trim()
+            )
+            val devCfg = EspDeviceConfig(
+                deviceName = obj.optString("deviceName", "KlicLink-ESP32C3"),
+                hostname = obj.optString("hostname", "kliclink"),
+                tzPosix = obj.optString("tzPosix", "CET-1CEST,M3.5.0,M10.5.0/3"),
+                oledMode = obj.optString("oledMode", "72x40")
+            )
+            val ip = obj.optString("ip", "")
+            val wifiSsid = obj.optString("wifiSsid", "")
+            val ap = obj.optBoolean("ap", false)
+            val statusInfo = EspStatusInfo(
+                ip = ip,
+                dns = obj.optString("dns", "${devCfg.hostname}.local"),
+                apMode = ap,
+                wifiConnected = obj.optBoolean("wifiOk", !ap && ip.isNotBlank() && ip != "0.0.0.0"),
+                bleConnected = obj.optBoolean("bleOk", false),
+                wifiRssi = obj.optInt("rssi", 0),
+                ssid = if (ap) "KlicLink-Setup" else wifiSsid,
+                uptimeSec = obj.optLong("up", 0L),
+                espTime = obj.optString("espTime", ""),
+                dstLabel = obj.optString("dstLabel", ""),
+                spiffsUsedPct = obj.optInt("spiffsPct", 0),
+                smsEnabled = smsCfg.enabled,
+                smsTarget = smsCfg.targetNumber,
+                pendingCount = obj.optInt("pending", 0),
+                doneCount = obj.optInt("done", 0),
+                resetPin = resetCfg.pin,
+                resetPromptSec = resetCfg.promptSec,
+                resetHoldSec = resetCfg.holdSec,
+                lastStatusNote = obj.optString("statusNote", ""),
+                deviceName = devCfg.deviceName,
+                hostname = devCfg.hostname,
+                tzPosix = devCfg.tzPosix,
+                oledMode = devCfg.oledMode,
+                autoDoneEnabled = obj.optBoolean("autoDoneEnabled", true),
+                autoDoneSec = obj.optInt("autoDoneSec", 120).coerceIn(1, 300),
+                lang = obj.optString("lang", "en").ifBlank { "en" },
+                layout = obj.optString("layout", "portrait").ifBlank { "portrait" }
+            )
             EspRemoteSettingsResult(
-                wifiSsid = obj.optString("wifiSsid", ""),
-                ip = obj.optString("ip", ""),
-                resetConfig = EspResetConfig(
-                    pin = obj.optInt("resetPin", 9).coerceIn(0, 21),
-                    promptSec = obj.optInt("resetPromptSec", 3).coerceIn(0, 30),
-                    holdSec = obj.optInt("resetHoldSec", 5).coerceIn(1, 30)
-                )
+                wifiSsid = wifiSsid,
+                ip = ip,
+                resetConfig = resetCfg,
+                smsConfig = smsCfg,
+                deviceConfig = devCfg,
+                statusInfo = statusInfo
             )
         }
     }
@@ -90,6 +145,89 @@ object EspHttpClient {
                 put("resetPin", pin.coerceIn(0, 21))
                 put("resetPromptSec", promptSec.coerceIn(0, 30))
                 put("resetHoldSec", holdSec.coerceIn(1, 30))
+            }.toString()
+            requestText("${normalizeBaseUrl(host)}/api/settings", method = "POST", jsonBody = body)
+            Unit
+        }
+    }
+
+    suspend fun saveDeviceSettings(
+        host: String,
+        config: EspDeviceConfig
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                put("deviceName", config.deviceName.trim())
+                put("hostname", config.hostname.trim().lowercase().replace(" ", "-"))
+                put("tzPosix", config.tzPosix.trim())
+                put("oledMode", config.oledMode)
+            }.toString()
+            requestText("${normalizeBaseUrl(host)}/api/settings", method = "POST", jsonBody = body)
+            Unit
+        }
+    }
+
+    suspend fun saveSmsSettings(
+        host: String,
+        config: SmsForwardConfig
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                put("smsFwdEnabled", config.enabled)
+                put("smsFwdNum", config.targetNumber.trim())
+                put("smsIncludeSender", config.includeSender)
+                put("smsFilter", config.keywordFilter.trim())
+            }.toString()
+            requestText("${normalizeBaseUrl(host)}/api/settings", method = "POST", jsonBody = body)
+            Unit
+        }
+    }
+
+    suspend fun getSmsLogs(host: String): Result<List<SmsForwardLogEntry>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = requestText("${normalizeBaseUrl(host)}/api/sms_logs", method = "GET")
+            val arr = JSONArray(raw)
+            val list = ArrayList<SmsForwardLogEntry>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                list.add(
+                    SmsForwardLogEntry(
+                        sender = obj.optString("sender", ""),
+                        target = obj.optString("target", ""),
+                        preview = obj.optString("preview", ""),
+                        timestampSec = obj.optLong("ts", 0L),
+                        success = obj.optBoolean("ok", true)
+                    )
+                )
+            }
+            list
+        }
+    }
+
+    suspend fun saveAutoDoneSettings(
+        host: String,
+        enabled: Boolean,
+        thresholdSec: Int
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                put("autoDoneEnabled", enabled)
+                put("autoDoneSec", thresholdSec.coerceIn(1, 300))
+            }.toString()
+            requestText("${normalizeBaseUrl(host)}/api/settings", method = "POST", jsonBody = body)
+            Unit
+        }
+    }
+
+    suspend fun saveUiPreferences(
+        host: String,
+        lang: String,
+        layout: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                put("lang", lang.trim().lowercase())
+                put("layout", layout.trim().lowercase())
             }.toString()
             requestText("${normalizeBaseUrl(host)}/api/settings", method = "POST", jsonBody = body)
             Unit
