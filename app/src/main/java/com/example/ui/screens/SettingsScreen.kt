@@ -18,15 +18,19 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +63,7 @@ import com.example.model.EspDeviceConfig
 import com.example.model.SmsForwardConfig
 import com.example.ui.KlicLinkUiState
 import com.example.ui.components.EspDeviceSettingsCard
+import com.example.ui.components.EspHardwareSettingsCard
 import com.example.ui.components.EspLiveStatusCard
 import com.example.ui.components.EspResetTimersCard
 import com.example.ui.components.EspWifiSettingsCard
@@ -66,6 +71,7 @@ import com.example.ui.components.SmsForwardingCard
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.DataViewLayout
 import com.example.ui.i18n.LocalStrings
+import com.example.ui.theme.AmberPending
 import com.example.ui.theme.CoralError
 import com.example.ui.theme.EmeraldSynced
 
@@ -76,12 +82,15 @@ fun SettingsScreen(
     onSetAutoSync: (Boolean) -> Unit,
     onSetAutoReconnect: (Boolean) -> Unit,
     onSetBackgroundService: (Boolean) -> Unit,
+    onSetKeepAwake: (Boolean) -> Unit,
+    onRequestIgnoreBatteryOpt: () -> Unit,
     onSetDirectionFilters: (Boolean, Boolean, Boolean) -> Unit,
     onSaveAutoDoneConfig: (Boolean, Int, String) -> Unit,
     onSyncClock: () -> Unit,
     onScanWifi: (String) -> Unit,
     onSaveWifi: (String, String, String) -> Unit,
     onSaveDeviceConfig: (EspDeviceConfig, String) -> Unit,
+    onSaveHardwareConfig: (Int, Boolean, Int, Boolean, String) -> Unit,
     onRebootEsp: (String) -> Unit,
     onRefreshStatus: (String) -> Unit,
     onSaveResetConfig: (Int, Int, Int, String) -> Unit,
@@ -89,6 +98,7 @@ fun SettingsScreen(
     onSaveSmsConfig: (SmsForwardConfig, String) -> Unit,
     onSendTestSms: (SmsForwardConfig) -> Unit,
     onRequestPermissions: () -> Unit,
+    onShareUsbHtmlEmail: () -> Unit,
     onOpenWebUi: (String) -> Unit,
     onSetViewLayout: (String, String) -> Unit,
     onSetAppLanguage: (String) -> Unit,
@@ -179,6 +189,61 @@ fun SettingsScreen(
                                         onCheckedChange = onSetBackgroundService,
                                         tag = "switch_bg_service"
                                     )
+
+                                    SettingSwitchRow(
+                                        title = str.keepAwakeTitle,
+                                        subtitle = str.keepAwakeSubtitle,
+                                        checked = s.keepAwakeEnabled,
+                                        onCheckedChange = onSetKeepAwake,
+                                        tag = "switch_keep_awake"
+                                    )
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (state.isIgnoringBatteryOptimizations) EmeraldSynced
+                                                    else AmberPending
+                                                )
+                                                .semantics {
+                                                    contentDescription =
+                                                        if (state.isIgnoringBatteryOptimizations) str.granted else str.missing
+                                                }
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(str.batteryOptTitle, style = MaterialTheme.typography.bodyLarge)
+                                            Text(
+                                                text = if (state.isIgnoringBatteryOptimizations) {
+                                                    str.batteryOptIgnored
+                                                } else {
+                                                    str.batteryOptNotIgnored
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    if (!state.isIgnoringBatteryOptimizations) {
+                                        OutlinedButton(
+                                            onClick = onRequestIgnoreBatteryOpt,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("ignore_battery_opt_button")
+                                        ) {
+                                            Icon(Icons.Filled.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(str.btnIgnoreBatteryOpt)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -437,6 +502,12 @@ fun SettingsScreen(
                                 onRebootEsp = onRebootEsp
                             )
                         }
+                        item {
+                            EspHardwareSettingsCard(
+                                state = state,
+                                onSaveHardwareConfig = onSaveHardwareConfig
+                            )
+                        }
                     }
 
                     3 -> { // SYSTEM tab
@@ -515,6 +586,40 @@ fun SettingsScreen(
                                 onSaveResetConfig = onSaveResetConfig,
                                 onFactoryReset = onFactoryReset
                             )
+                        }
+
+                        item {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                shape = MaterialTheme.shapes.medium
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Filled.Usb, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(str.sendUsbHtmlEmailTitle, style = MaterialTheme.typography.titleMedium)
+                                    }
+                                    Text(
+                                        text = str.sendUsbHtmlEmailDesc,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    FilledTonalButton(
+                                        onClick = onShareUsbHtmlEmail,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("settings_send_usb_html_button")
+                                    ) {
+                                        Icon(Icons.Filled.Email, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(str.sendUsbHtmlEmail)
+                                    }
+                                }
+                            }
                         }
 
                         item {

@@ -610,7 +610,15 @@ class EspBleManager(private val context: Context) {
                 resetPin = rstPin,
                 resetPromptSec = rstPrompt,
                 resetHoldSec = rstHold,
-                lastStatusNote = obj.optString("msg", prev.lastStatusNote)
+                lastStatusNote = obj.optString("msg", prev.lastStatusNote),
+                ringing = obj.optBoolean("ringing", prev.ringing),
+                ringNumber = obj.optString("ringNum", prev.ringNumber),
+                ringName = obj.optString("ringName", prev.ringName),
+                usbConnected = obj.optBoolean("usbOk", prev.usbConnected),
+                ledPin = obj.optInt("ledPin", prev.ledPin).coerceIn(-1, 21),
+                ledActiveLow = obj.optBoolean("ledActiveLow", prev.ledActiveLow),
+                ledHeartbeatSec = obj.optInt("ledHeartbeatSec", prev.ledHeartbeatSec).coerceIn(1, 120),
+                noSleep = obj.optBoolean("noSleep", prev.noSleep)
             )
             if (obj.has("rstPrompt") || obj.has("rstHold")) {
                 _espResetConfig.value = EspResetConfig(pin = rstPin, promptSec = rstPrompt, holdSec = rstHold)
@@ -707,11 +715,19 @@ class EspBleManager(private val context: Context) {
                     val hostName = obj.optString("host", prev.hostname)
                     val tzPosix = obj.optString("tz", prev.tzPosix)
                     val oledMode = obj.optString("oled", prev.oledMode)
+                    val ledPin = obj.optInt("ledPin", prev.ledPin).coerceIn(-1, 21)
+                    val ledActiveLow = obj.optBoolean("ledActiveLow", prev.ledActiveLow)
+                    val ledHeartbeatSec = obj.optInt("ledHeartbeatSec", prev.ledHeartbeatSec).coerceIn(1, 120)
+                    val noSleep = obj.optBoolean("noSleep", prev.noSleep)
                     _espDeviceConfig.value = EspDeviceConfig(
                         deviceName = devName,
                         hostname = hostName,
                         tzPosix = tzPosix,
-                        oledMode = oledMode
+                        oledMode = oledMode,
+                        ledPin = ledPin,
+                        ledActiveLow = ledActiveLow,
+                        ledHeartbeatSec = ledHeartbeatSec,
+                        noSleep = noSleep
                     )
 
                     val ap = obj.optBoolean("ap", prev.apMode)
@@ -743,7 +759,15 @@ class EspBleManager(private val context: Context) {
                         autoDoneEnabled = obj.optBoolean("autoDoneEn", prev.autoDoneEnabled),
                         autoDoneSec = obj.optInt("autoDoneSec", prev.autoDoneSec).coerceIn(1, 300),
                         lang = obj.optString("lang", prev.lang).ifBlank { prev.lang },
-                        layout = obj.optString("layout", prev.layout).ifBlank { prev.layout }
+                        layout = obj.optString("layout", prev.layout).ifBlank { prev.layout },
+                        ringing = obj.optBoolean("ringing", prev.ringing),
+                        ringNumber = obj.optString("ringNum", prev.ringNumber),
+                        ringName = obj.optString("ringName", prev.ringName),
+                        usbConnected = obj.optBoolean("usbOk", prev.usbConnected),
+                        ledPin = ledPin,
+                        ledActiveLow = ledActiveLow,
+                        ledHeartbeatSec = ledHeartbeatSec,
+                        noSleep = noSleep
                     )
                     if (obj.has("smsEn") || obj.has("smsNum")) {
                         val smsCfg = SmsForwardConfig(
@@ -921,10 +945,32 @@ class EspBleManager(private val context: Context) {
             put("host", config.hostname.trim().lowercase().replace(" ", "-"))
             put("tz", config.tzPosix.trim())
             put("oled", config.oledMode)
+            put("ledPin", config.ledPin.coerceIn(-1, 21))
+            put("ledActiveLow", config.ledActiveLow)
+            put("ledHeartbeatSec", config.ledHeartbeatSec.coerceIn(1, 120))
+            put("noSleep", config.noSleep)
+            put("reboot", true)
         }
         val ok = sendConfigCommand(obj)
         if (!ok) expectingRebootUntilMs = 0L
         return ok
+    }
+
+    suspend fun saveEspHardwareConfig(
+        ledPin: Int,
+        ledActiveLow: Boolean,
+        ledHeartbeatSec: Int,
+        noSleep: Boolean
+    ): Boolean {
+        val obj = JSONObject().apply {
+            put("cmd", "set_device")
+            put("ledPin", ledPin.coerceIn(-1, 21))
+            put("ledActiveLow", ledActiveLow)
+            put("ledHeartbeatSec", ledHeartbeatSec.coerceIn(1, 120))
+            put("noSleep", noSleep)
+            put("reboot", false)
+        }
+        return sendConfigCommand(obj)
     }
 
     suspend fun saveSmsForwardConfig(config: SmsForwardConfig, rebootEsp: Boolean = true): Boolean {
@@ -971,21 +1017,39 @@ class EspBleManager(private val context: Context) {
     suspend fun saveUiConfig(
         lang: String? = null,
         layout: String? = null,
-        phoneLang: String? = null
+        phoneLang: String? = null,
+        noSleep: Boolean? = null
     ): Boolean {
         val obj = JSONObject().apply {
             put("cmd", "set_ui")
             if (lang != null) put("lang", lang.trim().lowercase())
             if (layout != null) put("layout", layout.trim().lowercase())
             if (phoneLang != null) put("phoneLang", phoneLang.trim().lowercase())
+            if (noSleep != null) put("noSleep", noSleep)
         }
         return sendConfigCommand(obj)
     }
 
-    suspend fun sendCallState(active: Boolean): Boolean {
+    suspend fun sendCallState(
+        active: Boolean,
+        ringing: Boolean = false,
+        number: String = "",
+        name: String = "",
+        timestampSec: Long = System.currentTimeMillis() / 1000L
+    ): Boolean {
+        val stateName = when {
+            ringing -> "ringing"
+            active -> "active"
+            else -> "idle"
+        }
         val obj = JSONObject().apply {
             put("cmd", "call_state")
+            put("state", stateName)
             put("active", active)
+            put("ringing", ringing)
+            if (number.isNotBlank()) put("num", number.trim())
+            if (name.isNotBlank()) put("name", name.trim())
+            if (timestampSec > 0L) put("ts", timestampSec)
         }
         return sendConfigCommand(obj)
     }

@@ -29,7 +29,9 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -62,6 +64,7 @@ import com.example.ui.components.EspWifiSettingsCard
 import com.example.ui.components.SmsForwardingCard
 import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.util.UsbHtmlExporter
 
 @Composable
 fun Esp32SetupScreen(
@@ -76,6 +79,7 @@ fun Esp32SetupScreen(
     onSaveSmsConfig: (SmsForwardConfig, String) -> Unit,
     onSendTestSms: (SmsForwardConfig) -> Unit,
     onRequestPermissions: () -> Unit,
+    onShareUsbHtmlEmail: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val str = LocalStrings.current
@@ -226,6 +230,44 @@ fun Esp32SetupScreen(
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.Usb,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(str.sendUsbHtmlEmailTitle, style = MaterialTheme.typography.titleMedium)
+                        }
+                        Text(
+                            text = str.sendUsbHtmlEmailDesc,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FilledTonalButton(
+                            onClick = onShareUsbHtmlEmail,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("esp_setup_send_usb_html_button")
+                        ) {
+                            Icon(Icons.Filled.Email, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(str.sendUsbHtmlEmail)
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text("BLE GATT Protocol", style = MaterialTheme.typography.titleMedium)
@@ -274,7 +316,8 @@ fun Esp32SetupScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Button(
                                 onClick = {
@@ -308,18 +351,24 @@ fun Esp32SetupScreen(
 
                             OutlinedButton(
                                 onClick = {
-                                    val share = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, activeFilename)
-                                        putExtra(Intent.EXTRA_TEXT, activeCode)
+                                    UsbHtmlExporter.shareFirmwareFile(
+                                        context = context,
+                                        filename = activeFilename,
+                                        content = activeCode
+                                    ).onFailure { err ->
+                                        Toast.makeText(
+                                            context,
+                                            err.localizedMessage ?: activeFilename,
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     }
-                                    context.startActivity(Intent.createChooser(share, activeFilename))
                                 },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .testTag("share_firmware_button")
                             ) {
-                                Icon(Icons.Filled.Share, contentDescription = str.shareBtn, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Filled.Share, contentDescription = str.shareBtn, modifier = Modifier.size(18.dp))
                             }
                         }
 

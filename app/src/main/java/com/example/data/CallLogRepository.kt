@@ -105,6 +105,13 @@ class CallLogRepository(private val context: Context) {
         result
     }
 
+    suspend fun resolveCallerName(phoneNumber: String): String = withContext(Dispatchers.IO) {
+        val clean = phoneNumber.trim()
+        val str = KlicLinkContainer.currentStrings()
+        if (clean.isBlank()) return@withContext str.unknownCaller
+        lookupContactName(clean)?.takeIf { it.isNotBlank() } ?: str.unknownCaller
+    }
+
     private fun lookupContactName(phoneNumber: String): String? {
         if (!hasContactsPermission() || phoneNumber.isBlank()) {
             return null

@@ -160,6 +160,11 @@ class ExampleUnitTest {
         assertEquals("Veza", hr.navConnection)
 
         listOf(en, sl, de, hr).forEach { s ->
+            assertTrue(s.callRinging.isNotBlank())
+            assertTrue(s.sendUsbHtmlEmail.isNotBlank())
+            s.hardwareSavedMsg.format("BLE")
+            s.hardwareSaveFailedMsg.format("kliclink.local", "err")
+            s.usbHtmlExportError.format("err")
             s.fileSavedToast.format("esp32.ino")
             s.fileCopiedToast.format("esp32.ino")
             s.firmwareLoadError.format("esp32.ino")
@@ -197,6 +202,25 @@ class ExampleUnitTest {
             s.settingsReadFailed.format("kliclink.local", "err")
             s.factoryResetFailed.format("err")
         }
+    }
+
+    @Test
+    fun hardwareAndKeepAwakeDefaultsMatchSpec() {
+        val settings = AppSettings()
+        assertTrue(settings.keepAwakeEnabled)
+
+        val dev = EspDeviceConfig()
+        assertEquals(8, dev.ledPin)
+        assertTrue(dev.ledActiveLow)
+        assertEquals(15, dev.ledHeartbeatSec)
+        assertTrue(dev.noSleep)
+
+        val status = EspStatusInfo()
+        assertEquals(8, status.ledPin)
+        assertTrue(status.ledActiveLow)
+        assertEquals(15, status.ledHeartbeatSec)
+        assertTrue(status.noSleep)
+        assertFalse(status.ringing)
     }
 
     @Test

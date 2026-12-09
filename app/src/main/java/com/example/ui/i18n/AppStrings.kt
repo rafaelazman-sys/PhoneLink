@@ -342,6 +342,32 @@ interface AppStrings {
     val noResponseShort: String
     val noConnectionShort: String
     val checkConnShort: String
+    // Ringing, Always-Awake, Hardware LED/USB & Email USB HTML Export
+    val callRinging: String
+    val keepAwakeTitle: String
+    val keepAwakeSubtitle: String
+    val batteryOptTitle: String
+    val batteryOptIgnored: String
+    val batteryOptNotIgnored: String
+    val btnIgnoreBatteryOpt: String
+    val espNoSleepLabel: String
+    val espNoSleepDesc: String
+    val espLedPinLabel: String
+    val espLedPinHint: String
+    val espLedActiveLowLabel: String
+    val espLedHeartbeatLabel: String
+    val saveHardwareSettings: String
+    val hardwareSavedMsg: String
+    val hardwareSaveFailedMsg: String
+    val usbSerialStatus: String
+    val usbConnected: String
+    val usbDisconnected: String
+    val sendUsbHtmlEmail: String
+    val sendUsbHtmlEmailTitle: String
+    val sendUsbHtmlEmailDesc: String
+    val usbHtmlEmailSubject: String
+    val usbHtmlEmailBody: String
+    val usbHtmlExportError: String
 
     fun directionLabel(dir: CallDirection): String = when (dir) {
         CallDirection.INCOMING -> dirIncoming
@@ -653,6 +679,31 @@ object AppStringsCatalog {
         override val noResponseShort = "no response"
         override val noConnectionShort = "no connection"
         override val checkConnShort = "check connection"
+        override val callRinging = "Ringing"
+        override val keepAwakeTitle = "Keep app awake (No sleep)"
+        override val keepAwakeSubtitle = "Holds a partial wake lock in background so BLE and ringing alerts never delay"
+        override val batteryOptTitle = "Battery optimization"
+        override val batteryOptIgnored = "Unrestricted — Android will not sleep KlicLink in background"
+        override val batteryOptNotIgnored = "Restricted — Android may throttle or pause background BLE"
+        override val btnIgnoreBatteryOpt = "Allow unrestricted battery"
+        override val espNoSleepLabel = "ESP32 Always-Awake (No Wi-Fi Sleep)"
+        override val espNoSleepDesc = "Disables ESP32 modem sleep for instant BLE, HTTP & USB response"
+        override val espLedPinLabel = "Status LED GPIO pin (-1 = off)"
+        override val espLedPinHint = "ESP32-C3 SuperMini onboard blue LED is GPIO 8"
+        override val espLedActiveLowLabel = "Active-LOW LED logic"
+        override val espLedHeartbeatLabel = "Healthy LED heartbeat flash"
+        override val saveHardwareSettings = "Save LED & power settings"
+        override val hardwareSavedMsg = "ESP32 LED & power settings saved (%s)."
+        override val hardwareSaveFailedMsg = "Failed to save hardware settings on %s: %s"
+        override val usbSerialStatus = "USB Web Serial"
+        override val usbConnected = "USB: Connected"
+        override val usbDisconnected = "USB: Idle"
+        override val sendUsbHtmlEmail = "Send USB interface via Email (HTML)"
+        override val sendUsbHtmlEmailTitle = "Wired USB PC Interface (No Wi-Fi needed)"
+        override val sendUsbHtmlEmailDesc = "Exports offline kliclink_usb.html so you can open it in Chrome/Edge on a PC over USB cable."
+        override val usbHtmlEmailSubject = "KlicLink USB Web Serial Interface (kliclink_usb.html)"
+        override val usbHtmlEmailBody = "Open the attached kliclink_usb.html file in Chrome or Edge on your PC and connect the ESP32-C3 via USB."
+        override val usbHtmlExportError = "Failed to prepare USB HTML attachment: %s"
     }
 
     val Slovenian: AppStrings = object : AppStrings {
@@ -950,6 +1001,31 @@ object AppStringsCatalog {
         override val noResponseShort = "brez odziva"
         override val noConnectionShort = "ni povezave"
         override val checkConnShort = "preverite povezavo"
+        override val callRinging = "Zvoni"
+        override val keepAwakeTitle = "Ohrani aplikacijo budno (Brez spanja)"
+        override val keepAwakeSubtitle = "Drži delni WakeLock v ozadju, da BLE in zvonjenje delujeta brez zamika"
+        override val batteryOptTitle = "Optimizacija baterije"
+        override val batteryOptIgnored = "Neomejeno — Android ne bo uspaval KlicLink v ozadju"
+        override val batteryOptNotIgnored = "Omejeno — Android lahko upočasni ali zapre BLE v ozadju"
+        override val btnIgnoreBatteryOpt = "Izklopi optimizacijo baterije"
+        override val espNoSleepLabel = "ESP32 vedno buden (Brez Wi-Fi spanja)"
+        override val espNoSleepDesc = "Onemogoči varčevanje modema na ESP32 za takojšen odziv BLE, HTTP in USB"
+        override val espLedPinLabel = "GPIO pin LED lučke (-1 = izklop)"
+        override val espLedPinHint = "Modra LED na ESP32-C3 SuperMini je na GPIO 8"
+        override val espLedActiveLowLabel = "Aktivna-LOW LED logika"
+        override val espLedHeartbeatLabel = "Utrip LED ob zdravi povezavi"
+        override val saveHardwareSettings = "Shrani LED in napajanje"
+        override val hardwareSavedMsg = "Nastavitve LED in napajanja shranjene na ESP32 (%s)."
+        override val hardwareSaveFailedMsg = "Shranjevanje strojne opreme na %s ni uspelo: %s"
+        override val usbSerialStatus = "USB serijska povezava"
+        override val usbConnected = "USB: Povezano"
+        override val usbDisconnected = "USB: Ni povezave"
+        override val sendUsbHtmlEmail = "Pošlji USB vmesnik na e-pošto (HTML)"
+        override val sendUsbHtmlEmailTitle = "Žični USB vmesnik za PC (Brez Wi-Fi)"
+        override val sendUsbHtmlEmailDesc = "Izvozi samostojno datoteko kliclink_usb.html za odprtje v Chrome/Edge prek USB kabla."
+        override val usbHtmlEmailSubject = "KlicLink USB Web Serial vmesnik (kliclink_usb.html)"
+        override val usbHtmlEmailBody = "Priloženo datoteko kliclink_usb.html shranite na računalnik in jo odprite v Chrome ali Edge z priklopljenim ESP32-C3 prek USB."
+        override val usbHtmlExportError = "Priprava USB HTML priloge ni uspela: %s"
     }
 
     val German: AppStrings = object : AppStrings {
@@ -1247,6 +1323,31 @@ object AppStringsCatalog {
         override val noResponseShort = "keine Antwort"
         override val noConnectionShort = "keine Verbindung"
         override val checkConnShort = "Verbindung prüfen"
+        override val callRinging = "Klingelt"
+        override val keepAwakeTitle = "App wach halten (Kein Ruhemodus)"
+        override val keepAwakeSubtitle = "Hält einen Partial-Wake-Lock im Hintergrund für sofortige BLE- & Klingelalarme"
+        override val batteryOptTitle = "Akku-Optimierung"
+        override val batteryOptIgnored = "Uneingeschränkt — Android versetzt KlicLink nicht in den Ruhemodus"
+        override val batteryOptNotIgnored = "Eingeschränkt — Android könnte Hintergrund-BLE drosseln"
+        override val btnIgnoreBatteryOpt = "Akku-Optimierung ignorieren"
+        override val espNoSleepLabel = "ESP32 Immer-Wach (Kein WLAN-Schlaf)"
+        override val espNoSleepDesc = "Deaktiviert ESP32 Modem-Sleep für sofortige BLE-, HTTP- & USB-Antworten"
+        override val espLedPinLabel = "Status-LED GPIO-Pin (-1 = aus)"
+        override val espLedPinHint = "Blaue LED am ESP32-C3 SuperMini liegt auf GPIO 8"
+        override val espLedActiveLowLabel = "Active-LOW LED-Logik"
+        override val espLedHeartbeatLabel = "Heartbeat-Blinkintervall (gesund)"
+        override val saveHardwareSettings = "LED & Energie speichern"
+        override val hardwareSavedMsg = "ESP32 LED- & Energieeinstellungen gespeichert (%s)."
+        override val hardwareSaveFailedMsg = "Hardware-Speicherung auf %s fehlgeschlagen: %s"
+        override val usbSerialStatus = "USB Web Serial"
+        override val usbConnected = "USB: Verbunden"
+        override val usbDisconnected = "USB: Getrennt"
+        override val sendUsbHtmlEmail = "USB-Oberfläche per E-Mail senden (HTML)"
+        override val sendUsbHtmlEmailTitle = "Kabelgebundene USB PC-Oberfläche (Ohne WLAN)"
+        override val sendUsbHtmlEmailDesc = "Exportiert offline kliclink_usb.html zum Öffnen in Chrome/Edge am PC per USB-Kabel."
+        override val usbHtmlEmailSubject = "KlicLink USB Web Serial Oberfläche (kliclink_usb.html)"
+        override val usbHtmlEmailBody = "Öffnen Sie die angehängte Datei kliclink_usb.html am PC in Chrome oder Edge und verbinden Sie den ESP32-C3 per USB."
+        override val usbHtmlExportError = "USB-HTML-Export fehlgeschlagen: %s"
     }
 
     val Croatian: AppStrings = object : AppStrings {
@@ -1544,6 +1645,31 @@ object AppStringsCatalog {
         override val noResponseShort = "nema odgovora"
         override val noConnectionShort = "nema veze"
         override val checkConnShort = "provjerite vezu"
+        override val callRinging = "Zvoni"
+        override val keepAwakeTitle = "Drži aplikaciju budnom (Bez spavanja)"
+        override val keepAwakeSubtitle = "Održava djelomični WakeLock u pozadini kako BLE i zvonjenje ne bi kasnili"
+        override val batteryOptTitle = "Optimizacija baterije"
+        override val batteryOptIgnored = "Neograničeno — Android neće uspavati KlicLink u pozadini"
+        override val batteryOptNotIgnored = "Ograničeno — Android može usporiti BLE vezu u pozadini"
+        override val btnIgnoreBatteryOpt = "Isključi optimizaciju baterije"
+        override val espNoSleepLabel = "ESP32 uvijek budan (Bez Wi-Fi spavanja)"
+        override val espNoSleepDesc = "Onemogućuje štednju modema na ESP32 za trenutan odziv BLE, HTTP i USB veze"
+        override val espLedPinLabel = "GPIO pin LED diode (-1 = isključeno)"
+        override val espLedPinHint = "Plava LED na ESP32-C3 SuperMini je na GPIO 8"
+        override val espLedActiveLowLabel = "Active-LOW LED logika"
+        override val espLedHeartbeatLabel = "Puls LED diode kod ispravne veze"
+        override val saveHardwareSettings = "Spremi LED i napajanje"
+        override val hardwareSavedMsg = "Postavke LED-a i napajanja spremljene na ESP32 (%s)."
+        override val hardwareSaveFailedMsg = "Spremanje hardvera na %s nije uspjelo: %s"
+        override val usbSerialStatus = "USB serijska veza"
+        override val usbConnected = "USB: Povezano"
+        override val usbDisconnected = "USB: Nije povezano"
+        override val sendUsbHtmlEmail = "Pošalji USB sučelje e-poštom (HTML)"
+        override val sendUsbHtmlEmailTitle = "Žičano USB sučelje za PC (Bez Wi-Fi mreže)"
+        override val sendUsbHtmlEmailDesc = "Izvozi offline kliclink_usb.html datoteku za otvaranje u Chrome/Edge pregledniku preko USB kabela."
+        override val usbHtmlEmailSubject = "KlicLink USB Web Serial sučelje (kliclink_usb.html)"
+        override val usbHtmlEmailBody = "Spremite priloženu kliclink_usb.html datoteku na PC i otvorite je u Chromeu ili Edgeu uz ESP32-C3 spojen na USB."
+        override val usbHtmlExportError = "Izvoz USB HTML priloga nije uspio: %s"
     }
 
     fun forCode(code: String?): AppStrings = when (AppLanguage.fromCode(code)) {

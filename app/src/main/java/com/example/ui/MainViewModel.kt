@@ -2,8 +2,13 @@ package com.example.ui
 
 import android.Manifest
 import android.app.Application
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -21,6 +26,7 @@ import com.example.model.SmsForwardConfig
 import com.example.model.SmsForwardLogEntry
 import com.example.service.BleCallBridgeService
 import com.example.service.SmsForwarder
+import com.example.util.UsbHtmlExporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -62,11 +68,13 @@ data class KlicLinkUiState(
     val calls: List<CallRecord> = emptyList(),
     val isSyncing: Boolean = false,
     val isCallActive: Boolean = false,
+    val isCallRinging: Boolean = false,
     val syncMessage: String? = null,
     val settings: AppSettings = AppSettings(),
     val permissions: PermissionStatus = PermissionStatus(),
     val isBleSupported: Boolean = true,
     val isBluetoothEnabled: Boolean = true,
+    val isIgnoringBatteryOptimizations: Boolean = true,
     val firmwareCode: String = "",
     val idfFirmwareCode: String = "",
     val espWifiNetworks: List<EspWifiNetwork> = emptyList(),
@@ -94,6 +102,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _firmwareCode = MutableStateFlow("")
     private val _idfFirmwareCode = MutableStateFlow("")
     private val _btEnabled = MutableStateFlow(bleManager.isBluetoothEnabled())
+    private val _isIgnoringBatteryOptimizations = MutableStateFlow(readBatteryOptimizationIgnored())
 
     private val _httpWifiNetworks = MutableStateFlow<List<EspWifiNetwork>>(emptyList())
     private val _httpWifiScanEmpty = MutableStateFlow(false)
@@ -119,11 +128,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         syncCoordinator.isSyncing,
         syncCoordinator.syncMessage,
         prefsRepo.settingsFlow,
-        combine(syncCoordinator.smsLogs, syncCoordinator.isCallActive) { smsLogs, callActive ->
-            smsLogs to callActive
+        combine(
+            syncCoordinator.smsLogs,
+            syncCoordinator.isCallActive,
+            syncCoordinator.isCallRinging
+        ) { smsLogs, callActive, callRinging ->
+            Triple(smsLogs, callActive, callRinging)
         }
     ) { calls, syncing, msg, settings, smsAndCall ->
-        SyncBundle(calls, syncing, msg, settings, smsAndCall.first, smsAndCall.second)
+        SyncBundle(
+            calls = calls,
+            syncing = syncing,
+            msg = msg,
+            settings = settings,
+            smsLogs = smsAndCall.first,
+            isCallActive = smsAndCall.second,
+            isCallRinging = smsAndCall.third
+        )
     }
 
     private val remoteInnerCombined = combine(
@@ -169,9 +190,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             Triple(ble, sync, remote)
         },
         _permissions,
+        _isIgnoringBatteryOptimizations,
         _firmwareCode,
         _idfFirmwareCode
-    ) { (ble, sync, remote), perms, firmware, idfFirmware ->
+    ) { (ble, sync, remote), perms, ignoringBattOpt, firmware, idfFirmware ->
         val inner = remote.inner
         val effectiveReset = inner.bleResetConfig
             ?: inner.httpResetConfig
@@ -193,11 +215,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             calls = sync.calls,
             isSyncing = sync.syncing,
             isCallActive = sync.isCallActive,
+            isCallRinging = sync.isCallRinging,
             syncMessage = sync.msg,
             settings = sync.settings,
             permissions = perms,
             isBleSupported = bleManager.isBleSupported(),
             isBluetoothEnabled = ble.btEnabled,
+            isIgnoringBatteryOptimizations = ignoringBattOpt,
             firmwareCode = firmware,
             idfFirmwareCode = idfFirmware,
             espWifiNetworks = remote.wifiNetworks,
@@ -216,7 +240,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = KlicLinkUiState(
             permissions = readPermissionStatus(),
             isBleSupported = bleManager.isBleSupported(),
-            isBluetoothEnabled = bleManager.isBluetoothEnabled()
+            isBluetoothEnabled = bleManager.isBluetoothEnabled(),
+            isIgnoringBatteryOptimizations = readBatteryOptimizationIgnored()
         )
     )
 
@@ -277,6 +302,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshBluetoothState() {
         _btEnabled.value = bleManager.isBluetoothEnabled()
+    }
+
+    fun refreshBatteryOptimizationState() {
+        _isIgnoringBatteryOptimizations.value = readBatteryOptimizationIgnored()
+    }
+
+    private fun readBatteryOptimizationIgnored(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val ctx = getApplication<Application>()
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return runCatching { pm.isIgnoringBatteryOptimizations(ctx.packageName) }.getOrDefault(true)
+    }
+
+    fun openBatteryOptimizationPrompt(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val requested = runCatching {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+
+        if (!requested) {
+            runCatching {
+                val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(fallback)
+            }
+        }
     }
 
     fun requiredPermissionsList(): Array<String> {
@@ -421,6 +478,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 BleCallBridgeService.stop(ctx)
             }
+        }
+    }
+
+    fun setKeepAwakeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setKeepAwakeEnabled(enabled)
+            if (bleManager.hasConfigCharacteristic()) {
+                bleManager.saveUiConfig(noSleep = enabled)
+            }
+        }
+    }
+
+    fun shareUsbHtmlEmail(context: Context) {
+        UsbHtmlExporter.shareUsbHtmlViaEmail(context).onFailure { err ->
+            val str = KlicLinkContainer.currentStrings()
+            _remoteStatusMessage.value = str.usbHtmlExportError.format(err.message ?: str.noConnectionShort)
         }
     }
 
@@ -578,7 +651,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             deviceName = config.deviceName.trim().ifBlank { "KlicLink-ESP32C3" },
             hostname = config.hostname.trim().lowercase().replace(" ", "-").ifBlank { "kliclink" },
             tzPosix = config.tzPosix.trim().ifBlank { "CET-1CEST,M3.5.0,M10.5.0/3" },
-            oledMode = config.oledMode.ifBlank { "72x40" }
+            oledMode = config.oledMode.ifBlank { "72x40" },
+            ledPin = config.ledPin.coerceIn(-1, 21),
+            ledActiveLow = config.ledActiveLow,
+            ledHeartbeatSec = config.ledHeartbeatSec.coerceIn(1, 120),
+            noSleep = config.noSleep
         )
         viewModelScope.launch {
             val str = KlicLinkContainer.currentStrings()
@@ -600,6 +677,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { err ->
                 _remoteStatusMessage.value =
                     str.deviceSaveFailed.format(host, err.message ?: str.noConnectionShort)
+            }
+        }
+    }
+
+    fun saveEspHardwareSettings(
+        ledPin: Int,
+        ledActiveLow: Boolean,
+        ledHeartbeatSec: Int,
+        noSleep: Boolean,
+        hostOverride: String = ""
+    ) {
+        val cleanPin = ledPin.coerceIn(-1, 21)
+        val cleanHb = ledHeartbeatSec.coerceIn(1, 120)
+        viewModelScope.launch {
+            val str = KlicLinkContainer.currentStrings()
+            _isRemoteBusy.value = true
+            val curDev = uiState.value.espDeviceConfig
+            _httpDeviceConfig.value = curDev.copy(
+                ledPin = cleanPin,
+                ledActiveLow = ledActiveLow,
+                ledHeartbeatSec = cleanHb,
+                noSleep = noSleep
+            )
+            if (bleManager.hasConfigCharacteristic()) {
+                val ok = bleManager.saveEspHardwareConfig(
+                    ledPin = cleanPin,
+                    ledActiveLow = ledActiveLow,
+                    ledHeartbeatSec = cleanHb,
+                    noSleep = noSleep
+                )
+                _isRemoteBusy.value = false
+                if (ok) {
+                    _remoteStatusMessage.value = str.hardwareSavedMsg.format("BLE")
+                    return@launch
+                }
+            }
+            val host = resolveTargetHost(hostOverride)
+            val res = EspHttpClient.saveHardwareSettings(
+                host = host,
+                ledPin = cleanPin,
+                ledActiveLow = ledActiveLow,
+                ledHeartbeatSec = cleanHb,
+                noSleep = noSleep
+            )
+            _isRemoteBusy.value = false
+            res.onSuccess {
+                _remoteStatusMessage.value = str.hardwareSavedMsg.format(host)
+            }.onFailure { err ->
+                _remoteStatusMessage.value =
+                    str.hardwareSaveFailedMsg.format(host, err.message ?: str.noConnectionShort)
             }
         }
     }
@@ -833,7 +960,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val msg: String?,
         val settings: AppSettings,
         val smsLogs: List<SmsForwardLogEntry>,
-        val isCallActive: Boolean
+        val isCallActive: Boolean,
+        val isCallRinging: Boolean
     )
 
     private data class RemoteInnerBundle(

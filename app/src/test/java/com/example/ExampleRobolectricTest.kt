@@ -28,7 +28,18 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val firmware = context.assets.open("esp32_c3_kliclink.ino").bufferedReader().use { it.readText() }
         assertTrue(firmware.contains("4fafc201-1fb5-459e-8fcc-c5c9c331914b"))
-        assertTrue(firmware.contains("LittleFS"))
+        assertTrue(firmware.contains("SPIFFS"))
+        assertTrue(firmware.contains("cfgNoSleep"))
+        assertTrue(firmware.contains("updateStatusLed"))
+    }
+
+    @Test
+    fun `usb web serial html asset exists`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val html = context.assets.open("kliclink_usb.html").bufferedReader().use { it.readText() }
+        assertTrue(html.contains("navigator.serial"))
+        assertTrue(html.contains("0x303A"))
+        assertTrue(html.contains("KlicLink USB Console"))
     }
 
     @Test

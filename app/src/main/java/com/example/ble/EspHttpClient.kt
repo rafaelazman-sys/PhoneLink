@@ -91,7 +91,11 @@ object EspHttpClient {
                 deviceName = obj.optString("deviceName", "KlicLink-ESP32C3"),
                 hostname = obj.optString("hostname", "kliclink"),
                 tzPosix = obj.optString("tzPosix", "CET-1CEST,M3.5.0,M10.5.0/3"),
-                oledMode = obj.optString("oledMode", "72x40")
+                oledMode = obj.optString("oledMode", "72x40"),
+                ledPin = obj.optInt("ledPin", 8).coerceIn(-1, 21),
+                ledActiveLow = obj.optBoolean("ledActiveLow", true),
+                ledHeartbeatSec = obj.optInt("ledHeartbeatSec", 15).coerceIn(1, 120),
+                noSleep = obj.optBoolean("noSleep", true)
             )
             val ip = obj.optString("ip", "")
             val wifiSsid = obj.optString("wifiSsid", "")
@@ -123,7 +127,15 @@ object EspHttpClient {
                 autoDoneEnabled = obj.optBoolean("autoDoneEnabled", true),
                 autoDoneSec = obj.optInt("autoDoneSec", 120).coerceIn(1, 300),
                 lang = obj.optString("lang", "en").ifBlank { "en" },
-                layout = obj.optString("layout", "portrait").ifBlank { "portrait" }
+                layout = obj.optString("layout", "portrait").ifBlank { "portrait" },
+                ringing = obj.optBoolean("ringing", false),
+                ringNumber = obj.optString("ringNum", ""),
+                ringName = obj.optString("ringName", ""),
+                usbConnected = obj.optBoolean("usbOk", false),
+                ledPin = devCfg.ledPin,
+                ledActiveLow = devCfg.ledActiveLow,
+                ledHeartbeatSec = devCfg.ledHeartbeatSec,
+                noSleep = devCfg.noSleep
             )
             EspRemoteSettingsResult(
                 wifiSsid = wifiSsid,
@@ -163,6 +175,29 @@ object EspHttpClient {
                 put("hostname", config.hostname.trim().lowercase().replace(" ", "-"))
                 put("tzPosix", config.tzPosix.trim())
                 put("oledMode", config.oledMode)
+                put("ledPin", config.ledPin.coerceIn(-1, 21))
+                put("ledActiveLow", config.ledActiveLow)
+                put("ledHeartbeatSec", config.ledHeartbeatSec.coerceIn(1, 120))
+                put("noSleep", config.noSleep)
+            }.toString()
+            requestText("${normalizeBaseUrl(host)}/api/settings", method = "POST", jsonBody = body)
+            Unit
+        }
+    }
+
+    suspend fun saveHardwareSettings(
+        host: String,
+        ledPin: Int,
+        ledActiveLow: Boolean,
+        ledHeartbeatSec: Int,
+        noSleep: Boolean
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                put("ledPin", ledPin.coerceIn(-1, 21))
+                put("ledActiveLow", ledActiveLow)
+                put("ledHeartbeatSec", ledHeartbeatSec.coerceIn(1, 120))
+                put("noSleep", noSleep)
             }.toString()
             requestText("${normalizeBaseUrl(host)}/api/settings", method = "POST", jsonBody = body)
             Unit

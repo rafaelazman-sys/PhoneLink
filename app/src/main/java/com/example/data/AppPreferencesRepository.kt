@@ -38,7 +38,8 @@ data class AppSettings(
     val autoDoneSec: Int = 120,
     val appLanguage: String = "en",
     val espLanguage: String = "en",
-    val viewLayout: String = "portrait"
+    val viewLayout: String = "portrait",
+    val keepAwakeEnabled: Boolean = true
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -67,6 +68,7 @@ class AppPreferencesRepository(private val context: Context) {
         val APP_LANGUAGE = stringPreferencesKey("app_language")
         val ESP_LANGUAGE = stringPreferencesKey("esp_language")
         val VIEW_LAYOUT = stringPreferencesKey("view_layout")
+        val KEEP_AWAKE = booleanPreferencesKey("keep_awake")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -93,7 +95,8 @@ class AppPreferencesRepository(private val context: Context) {
             autoDoneSec = (prefs[Keys.AUTO_DONE_SEC] ?: 120).coerceIn(1, 300),
             appLanguage = prefs[Keys.APP_LANGUAGE] ?: "en",
             espLanguage = prefs[Keys.ESP_LANGUAGE] ?: "en",
-            viewLayout = prefs[Keys.VIEW_LAYOUT] ?: "portrait"
+            viewLayout = prefs[Keys.VIEW_LAYOUT] ?: "portrait",
+            keepAwakeEnabled = prefs[Keys.KEEP_AWAKE] ?: true
         )
     }
 
@@ -184,5 +187,9 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setViewLayout(layoutCode: String) {
         context.dataStore.edit { it[Keys.VIEW_LAYOUT] = layoutCode.trim().lowercase() }
+    }
+
+    suspend fun setKeepAwakeEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.KEEP_AWAKE] = enabled }
     }
 }

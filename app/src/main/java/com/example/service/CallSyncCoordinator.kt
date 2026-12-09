@@ -61,6 +61,16 @@ class CallSyncCoordinator(
     private val _calls = MutableStateFlow<List<CallRecord>>(emptyList())
     val calls: StateFlow<List<CallRecord>> = _calls.asStateFlow()
 
+    private var cachedDeviceCalls: List<CallRecord> = emptyList()
+    @Volatile
+    private var transientRingingCall: CallRecord? = null
+    @Volatile
+    private var lastRingSessionNumber: String = ""
+    @Volatile
+    private var lastRingSessionName: String = ""
+    @Volatile
+    private var lastRingSessionTs: Long = 0L
+
     private val _smsLogs = MutableStateFlow<List<SmsForwardLogEntry>>(emptyList())
     val smsLogs: StateFlow<List<SmsForwardLogEntry>> = _smsLogs.asStateFlow()
 
@@ -69,6 +79,9 @@ class CallSyncCoordinator(
 
     private val _isCallActive = MutableStateFlow(false)
     val isCallActive: StateFlow<Boolean> = _isCallActive.asStateFlow()
+
+    private val _isCallRinging = MutableStateFlow(false)
+    val isCallRinging: StateFlow<Boolean> = _isCallRinging.asStateFlow()
 
     private val _syncMessage = MutableStateFlow<String?>(null)
     val syncMessage: StateFlow<String?> = _syncMessage.asStateFlow()
@@ -82,7 +95,12 @@ class CallSyncCoordinator(
                     }
                     val activeNow = res.placedDirectly || PhoneDialer.isTelecomInCall(appContext)
                     _isCallActive.value = activeNow
-                    bleManager.sendCallState(activeNow)
+                    bleManager.sendCallState(
+                        active = activeNow,
+                        ringing = false,
+                        number = req.number,
+                        name = req.callerName
+                    )
                     _syncMessage.value = res.message
                 }
             }
@@ -95,8 +113,13 @@ class CallSyncCoordinator(
                     }
                     val stillInCall = PhoneDialer.isTelecomInCall(appContext)
                     val activeNow = !res.placedDirectly && stillInCall
+                    if (!activeNow) {
+                        _isCallRinging.value = false
+                        transientRingingCall = null
+                        publishMergedCalls()
+                    }
                     _isCallActive.value = activeNow
-                    bleManager.sendCallState(activeNow)
+                    bleManager.sendCallState(active = activeNow, ringing = false)
                     _syncMessage.value = res.message
                 }
             }
@@ -209,15 +232,22 @@ class CallSyncCoordinator(
 
     fun toggleDialOrHangup(number: String, callerName: String) {
         scope.launch {
-            val currentlyActive = _isCallActive.value || PhoneDialer.isTelecomInCall(appContext)
+            val currentlyActive = _isCallActive.value ||
+                _isCallRinging.value ||
+                PhoneDialer.isTelecomInCall(appContext)
             if (currentlyActive) {
                 val res = withContext(Dispatchers.Main) {
                     PhoneDialer.endActiveCall(appContext)
                 }
                 val stillInCall = PhoneDialer.isTelecomInCall(appContext)
                 val activeNow = !res.placedDirectly && stillInCall
+                if (!activeNow) {
+                    _isCallRinging.value = false
+                    transientRingingCall = null
+                    publishMergedCalls()
+                }
                 _isCallActive.value = activeNow
-                bleManager.sendCallState(activeNow)
+                bleManager.sendCallState(active = activeNow, ringing = false)
                 _syncMessage.value = res.message
             } else {
                 val res = withContext(Dispatchers.Main) {
@@ -225,7 +255,12 @@ class CallSyncCoordinator(
                 }
                 val activeNow = res.placedDirectly || PhoneDialer.isTelecomInCall(appContext)
                 _isCallActive.value = activeNow
-                bleManager.sendCallState(activeNow)
+                bleManager.sendCallState(
+                    active = activeNow,
+                    ringing = false,
+                    number = number,
+                    name = callerName
+                )
                 _syncMessage.value = res.message
             }
         }
@@ -428,15 +463,86 @@ class CallSyncCoordinator(
         }
     }
 
-    fun onPhoneCallStateChanged(stateStr: String) {
+    fun onPhoneCallStateChanged(stateStr: String, incomingNumber: String? = null) {
         when (stateStr) {
-            TelephonyManager.EXTRA_STATE_OFFHOOK, TelephonyManager.EXTRA_STATE_RINGING -> {
-                _isCallActive.value = true
-                scope.launch { bleManager.sendCallState(true) }
-            }
-            TelephonyManager.EXTRA_STATE_IDLE -> {
+            TelephonyManager.EXTRA_STATE_RINGING -> {
+                _isCallRinging.value = true
                 _isCallActive.value = false
-                scope.launch { bleManager.sendCallState(false) }
+                val nowSec = System.currentTimeMillis() / 1000L
+                if (lastRingSessionTs == 0L || (nowSec - lastRingSessionTs) > 90L) {
+                    lastRingSessionTs = nowSec
+                    lastRingSessionNumber = ""
+                    lastRingSessionName = ""
+                }
+                val rawNum = incomingNumber?.trim().orEmpty()
+                if (rawNum.isNotEmpty()) {
+                    lastRingSessionNumber = rawNum
+                }
+                val effectiveNum = lastRingSessionNumber
+                val ringTs = lastRingSessionTs
+
+                scope.launch {
+                    val str = KlicLinkContainer.currentStrings()
+                    val displayNum = effectiveNum.ifBlank { str.hiddenNumber }
+                    val resolvedName = if (effectiveNum.isNotBlank()) {
+                        callLogRepo.resolveCallerName(effectiveNum).also { lastRingSessionName = it }
+                    } else {
+                        lastRingSessionName.ifBlank { str.unknownCaller }
+                    }
+                    transientRingingCall = CallRecord(
+                        id = "ring_${displayNum}_$ringTs",
+                        number = displayNum,
+                        callerName = resolvedName,
+                        direction = CallDirection.INCOMING,
+                        timestampSec = ringTs,
+                        durationSec = 0,
+                        syncStatus = if (bleManager.connectionState.value is BleConnectionState.Connected) {
+                            SyncStatus.SYNCED
+                        } else {
+                            SyncStatus.PENDING
+                        },
+                        isRinging = true
+                    )
+                    publishMergedCalls()
+                    bleManager.sendCallState(
+                        active = false,
+                        ringing = true,
+                        number = effectiveNum,
+                        name = resolvedName,
+                        timestampSec = ringTs
+                    )
+                }
+            }
+
+            TelephonyManager.EXTRA_STATE_OFFHOOK -> {
+                _isCallRinging.value = false
+                _isCallActive.value = true
+                transientRingingCall = null
+                publishMergedCalls()
+                val num = lastRingSessionNumber
+                val name = lastRingSessionName
+                scope.launch {
+                    bleManager.sendCallState(
+                        active = true,
+                        ringing = false,
+                        number = num,
+                        name = name,
+                        timestampSec = System.currentTimeMillis() / 1000L
+                    )
+                }
+            }
+
+            TelephonyManager.EXTRA_STATE_IDLE -> {
+                _isCallRinging.value = false
+                _isCallActive.value = false
+                transientRingingCall = null
+                lastRingSessionTs = 0L
+                lastRingSessionNumber = ""
+                lastRingSessionName = ""
+                publishMergedCalls()
+                scope.launch {
+                    bleManager.sendCallState(active = false, ringing = false)
+                }
                 onPhoneCallEnded()
             }
         }
@@ -455,8 +561,17 @@ class CallSyncCoordinator(
 
     suspend fun refreshCallsFromDevice() {
         val settings = prefsRepo.settingsFlow.first()
-        val fetched = callLogRepo.fetchRecentCalls(limit = 100, syncedIds = settings.syncedCallIds)
-        _calls.value = fetched
+        cachedDeviceCalls = callLogRepo.fetchRecentCalls(limit = 100, syncedIds = settings.syncedCallIds)
+        publishMergedCalls()
+    }
+
+    private fun publishMergedCalls() {
+        val ring = transientRingingCall
+        _calls.value = if (ring != null) {
+            listOf(ring) + cachedDeviceCalls
+        } else {
+            cachedDeviceCalls
+        }
     }
 
     suspend fun syncPendingCalls(): Int = syncMutex.withLock {
@@ -470,8 +585,10 @@ class CallSyncCoordinator(
         val settings = prefsRepo.settingsFlow.first()
         refreshCallsFromDevice()
 
-        val candidates = _calls.value.filter { call ->
-            call.syncStatus != SyncStatus.SYNCED && shouldSyncDirection(call.direction, settings)
+        val candidates = cachedDeviceCalls.filter { call ->
+            !call.isRinging &&
+                call.syncStatus != SyncStatus.SYNCED &&
+                shouldSyncDirection(call.direction, settings)
         }.sortedBy { it.timestampSec }
 
         if (candidates.isEmpty()) {
@@ -574,6 +691,7 @@ class CallSyncCoordinator(
         }
 
     private fun updateCallStatus(id: String, status: SyncStatus) {
-        _calls.value = _calls.value.map { if (it.id == id) it.copy(syncStatus = status) else it }
+        cachedDeviceCalls = cachedDeviceCalls.map { if (it.id == id) it.copy(syncStatus = status) else it }
+        publishMergedCalls()
     }
 }

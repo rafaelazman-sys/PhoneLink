@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.DeveloperBoard
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Schedule
@@ -28,11 +29,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,6 +47,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.example.model.BleConnectionState
 import com.example.model.EspDeviceConfig
 import com.example.ui.KlicLinkUiState
@@ -140,6 +145,12 @@ fun EspLiveStatusCard(
                         active = esp.wifiConnected,
                         activeColor = EmeraldSynced,
                         inactiveColor = if (esp.apMode) AmberPending else CoralError
+                    )
+                    LinkPill(
+                        label = if (esp.usbConnected) str.usbConnected else str.usbDisconnected,
+                        active = esp.usbConnected,
+                        activeColor = EmeraldSynced,
+                        inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     LinkPill(
                         label = if (esp.smsEnabled) "SMS → ${esp.smsTarget}" else "${str.smsCardTitle}: ${str.disabledLabel}",
@@ -383,7 +394,11 @@ fun EspDeviceSettingsCard(
                             deviceName = devName,
                             hostname = hostName,
                             tzPosix = tzPosix,
-                            oledMode = oledMode
+                            oledMode = oledMode,
+                            ledPin = cfg.ledPin,
+                            ledActiveLow = cfg.ledActiveLow,
+                            ledHeartbeatSec = cfg.ledHeartbeatSec,
+                            noSleep = cfg.noSleep
                         ),
                         targetHost
                     )
@@ -408,6 +423,140 @@ fun EspDeviceSettingsCard(
                 Icon(Icons.Filled.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(str.rebootEspNowBtn)
+            }
+        }
+    }
+}
+
+@Composable
+fun EspHardwareSettingsCard(
+    state: KlicLinkUiState,
+    onSaveHardwareConfig: (Int, Boolean, Int, Boolean, String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val str = LocalStrings.current
+    val cfg = state.espDeviceConfig
+    var noSleep by remember(cfg.noSleep) { mutableStateOf(cfg.noSleep) }
+    var ledPinText by remember(cfg.ledPin) { mutableStateOf(cfg.ledPin.toString()) }
+    var ledActiveLow by remember(cfg.ledActiveLow) { mutableStateOf(cfg.ledActiveLow) }
+    var ledHeartbeatSec by remember(cfg.ledHeartbeatSec) {
+        mutableIntStateOf(cfg.ledHeartbeatSec.coerceIn(1, 120))
+    }
+
+    val targetHost = state.espStatus?.ip?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
+        ?: state.settings.manualEspIp.ifBlank { "192.168.4.1" }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.medium,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.Lightbulb,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(str.espNoSleepLabel, style = MaterialTheme.typography.titleMedium)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = str.espNoSleepLabel, style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = str.espNoSleepDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = noSleep,
+                    onCheckedChange = { noSleep = it },
+                    modifier = Modifier.testTag("esp_no_sleep_switch")
+                )
+            }
+
+            OutlinedTextField(
+                value = ledPinText,
+                onValueChange = { raw ->
+                    ledPinText = raw.filterIndexed { idx, ch -> ch.isDigit() || (idx == 0 && ch == '-') }.take(3)
+                },
+                label = { Text(str.espLedPinLabel) },
+                supportingText = { Text(str.espLedPinHint) },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("esp_led_pin_input")
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = str.espLedActiveLowLabel,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = ledActiveLow,
+                    onCheckedChange = { ledActiveLow = it },
+                    modifier = Modifier.testTag("esp_led_active_low_switch")
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = str.espLedHeartbeatLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "${ledHeartbeatSec}s",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Slider(
+                    value = ledHeartbeatSec.toFloat(),
+                    onValueChange = { ledHeartbeatSec = it.roundToInt().coerceIn(1, 120) },
+                    valueRange = 1f..120f,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("esp_led_heartbeat_slider")
+                )
+            }
+
+            Button(
+                onClick = {
+                    val parsedPin = ledPinText.toIntOrNull()?.coerceIn(-1, 21) ?: 8
+                    onSaveHardwareConfig(parsedPin, ledActiveLow, ledHeartbeatSec, noSleep, targetHost)
+                },
+                enabled = !state.isRemoteConfigBusy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .testTag("save_esp_hardware_button")
+            ) {
+                Text(str.saveHardwareSettings)
             }
         }
     }

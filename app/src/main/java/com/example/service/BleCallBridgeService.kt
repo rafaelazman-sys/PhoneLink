@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.KlicLinkContainer
@@ -30,6 +31,7 @@ import kotlinx.coroutines.launch
 class BleCallBridgeService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -39,11 +41,13 @@ class BleCallBridgeService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            releaseWakeLock()
             stopSelf()
             return START_NOT_STICKY
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasConnectedDevicePermission(this)) {
+            releaseWakeLock()
             stopSelf()
             return START_NOT_STICKY
         }
@@ -58,6 +62,7 @@ class BleCallBridgeService : Service() {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
                 )
             } catch (_: Exception) {
+                releaseWakeLock()
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -65,6 +70,7 @@ class BleCallBridgeService : Service() {
             try {
                 startForeground(NOTIFICATION_ID, notif)
             } catch (_: Exception) {
+                releaseWakeLock()
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -78,8 +84,13 @@ class BleCallBridgeService : Service() {
                 KlicLinkContainer.bleManager.connectionState,
                 KlicLinkContainer.prefsRepo.settingsFlow
             ) { state, settings ->
-                state to settings.appLanguage
-            }.collectLatest { (state, langCode) ->
+                Triple(state, settings.appLanguage, settings.keepAwakeEnabled)
+            }.collectLatest { (state, langCode, keepAwake) ->
+                if (keepAwake) {
+                    acquireWakeLock()
+                } else {
+                    releaseWakeLock()
+                }
                 KlicLinkContainer.currentLanguageCode = langCode
                 val str = AppStringsCatalog.forCode(langCode)
                 val text = when (state) {
@@ -99,7 +110,33 @@ class BleCallBridgeService : Service() {
         return START_STICKY
     }
 
+    private fun acquireWakeLock() {
+        runCatching {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = pm?.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "KlicLink::BleBridgeWakeLock"
+                )?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire()
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        }
+    }
+
     override fun onDestroy() {
+        releaseWakeLock()
         scope.cancel()
         super.onDestroy()
     }

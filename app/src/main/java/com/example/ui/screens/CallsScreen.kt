@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -29,13 +35,13 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -54,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -130,6 +137,7 @@ fun CallsScreen(
     }
 
     val isConnected = state.connectionState is BleConnectionState.Connected
+    val callBusyOrRinging = state.isCallActive || state.isCallRinging
     val layoutMode = DataViewLayout.fromCode(state.settings.viewLayout)
 
     BoxWithConstraints(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -286,8 +294,8 @@ fun CallsScreen(
                             CallItemCard(
                                 call = call,
                                 strings = str,
-                                canSend = isConnected,
-                                isCallActive = state.isCallActive,
+                                canSend = isConnected && !call.isRinging,
+                                isCallActive = callBusyOrRinging,
                                 isDoneStyle = false,
                                 onInspect = { inspectedCall = call },
                                 onSend = { onSendSingleCall(call) },
@@ -312,7 +320,7 @@ fun CallsScreen(
                                 call = call,
                                 strings = str,
                                 canSend = isConnected,
-                                isCallActive = state.isCallActive,
+                                isCallActive = callBusyOrRinging,
                                 isDoneStyle = true,
                                 onInspect = { inspectedCall = call },
                                 onSend = { onSendSingleCall(call) },
@@ -342,8 +350,8 @@ fun CallsScreen(
                             CallItemCard(
                                 call = call,
                                 strings = str,
-                                canSend = isConnected,
-                                isCallActive = state.isCallActive,
+                                canSend = isConnected && !call.isRinging,
+                                isCallActive = callBusyOrRinging,
                                 isDoneStyle = false,
                                 onInspect = { inspectedCall = call },
                                 onSend = { onSendSingleCall(call) },
@@ -365,7 +373,7 @@ fun CallsScreen(
                                 call = call,
                                 strings = str,
                                 canSend = isConnected,
-                                isCallActive = state.isCallActive,
+                                isCallActive = callBusyOrRinging,
                                 isDoneStyle = true,
                                 onInspect = { inspectedCall = call },
                                 onSend = { onSendSingleCall(call) },
@@ -483,14 +491,29 @@ private fun CallItemCard(
         SyncStatus.PENDING -> AmberPending
     }
 
+    val ringPulseAlpha = if (call.isRinging) {
+        val transition = rememberInfiniteTransition(label = "ringPulse")
+        val alpha by transition.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.35f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 550),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "ringAlpha"
+        )
+        alpha
+    } else 1f
+
     Card(
         colors = CardDefaults.cardColors(
-            containerColor = if (isDoneStyle) {
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-            } else {
-                MaterialTheme.colorScheme.surface
+            containerColor = when {
+                call.isRinging -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+                isDoneStyle -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                else -> MaterialTheme.colorScheme.surface
             }
         ),
+        border = if (call.isRinging) BorderStroke(1.5.dp, AmberPending) else null,
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier
             .fillMaxWidth()
@@ -509,27 +532,61 @@ private fun CallItemCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    color = dirColor.copy(alpha = 0.15f),
+                    color = (if (call.isRinging) AmberPending else dirColor).copy(alpha = 0.18f),
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier
+                        .size(40.dp)
+                        .alpha(ringPulseAlpha)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = dirIcon,
-                            contentDescription = strings.directionLabel(call.direction),
-                            tint = dirColor,
+                            imageVector = if (call.isRinging) Icons.Filled.NotificationsActive else dirIcon,
+                            contentDescription = if (call.isRinging) strings.callRinging else strings.directionLabel(call.direction),
+                            tint = if (call.isRinging) AmberPending else dirColor,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                 }
                 Spacer(Modifier.width(12.dp))
                 Column {
-                    Text(
-                        text = call.callerName,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = call.callerName,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (call.isRinging) {
+                            Surface(
+                                color = AmberPending.copy(alpha = 0.22f),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.alpha(ringPulseAlpha)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.NotificationsActive,
+                                        contentDescription = strings.callRinging,
+                                        tint = AmberPending,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(
+                                        text = strings.callRinging,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AmberPending
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Text(
                         text = call.number,
                         style = MaterialTheme.typography.bodyLarge.copy(
@@ -562,7 +619,7 @@ private fun CallItemCard(
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Text(
-                                    text = strings.syncStatusLabel(call.syncStatus),
+                                    text = if (call.isRinging) strings.callRinging else strings.syncStatusLabel(call.syncStatus),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = syncColor
                                 )

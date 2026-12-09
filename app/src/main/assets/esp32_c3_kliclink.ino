@@ -15,6 +15,7 @@
  */
 
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <ESPmDNS.h>
@@ -61,6 +62,10 @@ bool   cfgSmsFwdEnabled    = false;                   // Posredovanje SMS na dru
 String cfgSmsFwdNum        = "";                      // Ciljna stevilka za SMS
 bool   cfgSmsIncludeSender = true;                    // Vkljuci stevilko/ime posiljatelja
 String cfgSmsFilter        = "";                      // Neobvezni filter besed ali stevilk
+int    cfgLedPin           = 8;                       // Modra statusna LED (ESP32-C3 SuperMini = GPIO 8, -1 = izklop)
+bool   cfgLedActiveLow     = true;                    // SuperMini modra LED je aktivna LOW
+int    cfgLedHeartbeatSec  = 15;                      // Interval utripa ob zdravi povezavi (1 - 120s)
+bool   cfgNoSleep          = true;                    // Prepreci spanje WiFi/modema (Always-Awake)
 
 struct CallRecord {
   String id;
@@ -72,6 +77,7 @@ struct CallRecord {
   int duration;
   bool calledBack;
   String calledBackAt;
+  bool isRinging;
 };
 
 struct SmsLogItem {
@@ -90,6 +96,13 @@ bool apMode = false;
 bool bleClientConnected = false;
 bool hasClientConnected = false;
 bool g_callActive = false;
+bool g_ringing = false;
+String g_ringNum = "";
+String g_ringName = "";
+long long g_ringTs = 0;
+String g_ringId = "";
+bool wifiConnectingNow = false;
+bool wifiScanningNow = false;
 bool oledReady = false;
 bool wireStarted = false;
 String lastCallerBanner = "";
@@ -97,10 +110,17 @@ String statusHeadline = "Ready";
 String statusDetail = "Waiting conn";
 unsigned long statusEventMs = 0;
 unsigned long lastWebActivityMs = 0;
+unsigned long lastUsbSerialActivityMs = 0;
 unsigned long lastOledRefreshMs = 0;
 uint8_t oledPageIdx = 0;
 bool pendingRestart = false;
 unsigned long restartAtMs = 0;
+String usbRxBuffer = "";
+int configuredLedHardwarePin = -1;
+bool ledHardwareIsOn = false;
+unsigned long lastLedFastToggleMs = 0;
+bool ledFastPhase = false;
+unsigned long lastLedHeartbeatMs = 0;
 
 // Predpomnjeni stevci za danasnji dan (brez nenehnega branja SPIFFS)
 int cachedPending = 0;
@@ -433,7 +453,11 @@ void saveConfig() {
   j += "\"smsFwdEnabled\":" + String(cfgSmsFwdEnabled ? "true" : "false") + ",";
   j += "\"smsFwdNum\":\"" + jsonEscape(cfgSmsFwdNum) + "\",";
   j += "\"smsIncludeSender\":" + String(cfgSmsIncludeSender ? "true" : "false") + ",";
-  j += "\"smsFilter\":\"" + jsonEscape(cfgSmsFilter) + "\"";
+  j += "\"smsFilter\":\"" + jsonEscape(cfgSmsFilter) + "\",";
+  j += "\"ledPin\":" + String(cfgLedPin) + ",";
+  j += "\"ledActiveLow\":" + String(cfgLedActiveLow ? "true" : "false") + ",";
+  j += "\"ledHeartbeatSec\":" + String(cfgLedHeartbeatSec) + ",";
+  j += "\"noSleep\":" + String(cfgNoSleep ? "true" : "false");
   j += "}";
   f.print(j);
   f.close();
@@ -479,6 +503,12 @@ void loadConfig() {
   if (raw.indexOf("\"smsFwdNum\"") >= 0) cfgSmsFwdNum = extractJsonStr(raw, "smsFwdNum");
   if (raw.indexOf("\"smsIncludeSender\"") >= 0) cfgSmsIncludeSender = extractJsonBool(raw, "smsIncludeSender", true);
   if (raw.indexOf("\"smsFilter\"") >= 0) cfgSmsFilter = extractJsonStr(raw, "smsFilter");
+  int lp = (int)extractJsonLong(raw, "ledPin", 8);
+  if (lp >= -1 && lp <= 21) cfgLedPin = lp;
+  if (raw.indexOf("\"ledActiveLow\"") >= 0) cfgLedActiveLow = extractJsonBool(raw, "ledActiveLow", true);
+  int lhb = (int)extractJsonLong(raw, "ledHeartbeatSec", 15);
+  if (lhb >= 1 && lhb <= 120) cfgLedHeartbeatSec = lhb;
+  if (raw.indexOf("\"noSleep\"") >= 0) cfgNoSleep = extractJsonBool(raw, "noSleep", true);
   applyTimezone();
 }
 
@@ -524,6 +554,8 @@ String getOledText(const String& key) {
     if (key == "disabled") return "Izklopljeno";
     if (key == "sms_sent") return "SMS poslan";
     if (key == "sms_err") return "SMS napaka";
+    if (key == "ringing") return "ZVONI!";
+    if (key == "usb_conn") return "USB povezan";
     if (key == "nets_suffix") return " omrezij";
   } else if (cfgLang == "de") {
     if (key == "ready") return "Bereit";
@@ -566,6 +598,8 @@ String getOledText(const String& key) {
     if (key == "disabled") return "Deaktiviert";
     if (key == "sms_sent") return "SMS gesend.";
     if (key == "sms_err") return "SMS Fehler";
+    if (key == "ringing") return "KLINGELT!";
+    if (key == "usb_conn") return "USB verb.";
     if (key == "nets_suffix") return " Netze";
   } else if (cfgLang == "hr") {
     if (key == "ready") return "Spremno";
@@ -608,6 +642,8 @@ String getOledText(const String& key) {
     if (key == "disabled") return "Iskljuceno";
     if (key == "sms_sent") return "SMS poslan";
     if (key == "sms_err") return "SMS greska";
+    if (key == "ringing") return "ZVONI!";
+    if (key == "usb_conn") return "USB spojen";
     if (key == "nets_suffix") return " mreza";
   } else { // EN
     if (key == "ready") return "Ready";
@@ -650,6 +686,8 @@ String getOledText(const String& key) {
     if (key == "disabled") return "Disabled";
     if (key == "sms_sent") return "SMS sent";
     if (key == "sms_err") return "SMS failed";
+    if (key == "ringing") return "RINGING!";
+    if (key == "usb_conn") return "USB linked";
     if (key == "nets_suffix") return " nets";
   }
   return key;
@@ -957,6 +995,7 @@ void loadCallsForDate(const String& dateStr) {
       rec.duration = cols[6].toInt();
       rec.calledBack = (colIdx > 7 && cols[7] == "1");
       rec.calledBackAt = (colIdx > 8) ? cols[8] : "";
+      rec.isRinging = false;
       g_calls.push_back(rec);
     }
   }
@@ -1002,25 +1041,77 @@ bool saveCallsForDate(const String& dateStr) {
   return true;
 }
 
+void sendSerialStateEvent();
+void sendSerialCallsChanged(const String& dateStr);
+
+String digitsOnly(const String& s) {
+  String d = "";
+  for (size_t i = 0; i < s.length(); i++) {
+    char c = s[i];
+    if (c >= '0' && c <= '9') d += c;
+  }
+  return d;
+}
+
+bool phoneNumbersMatch(const String& a, const String& b) {
+  String da = digitsOnly(a);
+  String db = digitsOnly(b);
+  if (!da.length() || !db.length()) return a == b;
+  if (da == db) return true;
+  if (da.length() >= 7 && db.length() >= 7) {
+    return da.endsWith(db) || db.endsWith(da);
+  }
+  return false;
+}
+
 void upsertCallFromJson(const String& json) {
   String id = extractJsonStr(json, "id");
   String num = extractJsonStr(json, "num");
   String name = extractJsonStr(json, "name");
   String type = extractJsonStr(json, "type");
+  String state = extractJsonStr(json, "state");
+  state.trim(); state.toLowerCase();
+  bool isRingPkt = extractJsonBool(json, "ringing", false) || (state == "ringing");
   long long ts = extractJsonLong(json, "ts", 0);
   int dur = (int)extractJsonLong(json, "dur", 0);
   if (!num.length()) return;
   if (ts <= 0) ts = (long long)time(nullptr);
-  if (!id.length()) id = String(ts) + "_" + num;
   if (!name.length()) name = getEspText("unknown_caller");
+
+  if (isRingPkt) {
+    g_ringing = true;
+    g_callActive = false;
+    g_ringNum = num;
+    g_ringName = name;
+    g_ringTs = ts;
+    g_ringId = id.length() ? id : ("ring_" + num);
+    lastCallerBanner = num;
+    sendSerialStateEvent();
+    sendSerialCallsChanged(currentDateStr());
+    return;
+  }
+
+  if (!id.length()) id = String(ts) + "_" + num;
   if (!type.length()) type = "incoming";
+
+  if (g_ringing && (!g_ringNum.length() || phoneNumbersMatch(g_ringNum, num))) {
+    g_ringing = false;
+    g_ringNum = "";
+    g_ringName = "";
+    g_ringTs = 0;
+    g_ringId = "";
+  }
 
   String dateStr = (ts > 1700000000) ? formatEpochDate(ts) : currentDateStr();
   String dtStr = (ts > 1700000000) ? formatEpochDateTime(ts) : currentDateTimeStr();
 
   loadCallsForDate(dateStr);
+  int replaceIdx = -1;
   for (size_t i = 0; i < g_calls.size(); i++) {
     if (g_calls[i].id == id) return;
+    if (g_calls[i].id.startsWith("ring_") && phoneNumbersMatch(g_calls[i].number, num)) {
+      replaceIdx = (int)i;
+    }
   }
 
   CallRecord rec;
@@ -1031,6 +1122,7 @@ void upsertCallFromJson(const String& json) {
   rec.name = name;
   rec.type = type;
   rec.duration = dur;
+  rec.isRinging = false;
   if (cfgAutoDoneEnabled && dur > cfgAutoDoneSec) {
     rec.calledBack = true;
     rec.calledBackAt = getEspText("auto_prefix") + " (>" + String(cfgAutoDoneSec) + "s)";
@@ -1038,13 +1130,29 @@ void upsertCallFromJson(const String& json) {
     rec.calledBack = false;
     rec.calledBackAt = "";
   }
-  g_calls.push_back(rec);
+  if (replaceIdx >= 0) {
+    g_calls[replaceIdx] = rec;
+  } else {
+    g_calls.push_back(rec);
+  }
   saveCallsForDate(dateStr);
   lastCallerBanner = num;
+  sendSerialStateEvent();
+  sendSerialCallsChanged(dateStr);
   Serial.printf("[DB] Shranjen klic %s (%s) v %s\n", num.c_str(), type.c_str(), dateStr.c_str());
 }
 
 bool toggleCallBackStatus(const String& dateStr, const String& id, bool done) {
+  if (g_ringing && id == g_ringId) {
+    g_ringing = false;
+    g_ringNum = "";
+    g_ringName = "";
+    g_ringTs = 0;
+    g_ringId = "";
+    sendSerialStateEvent();
+    sendSerialCallsChanged(dateStr);
+    return true;
+  }
   loadCallsForDate(dateStr);
   bool found = false;
   for (size_t i = 0; i < g_calls.size(); i++) {
@@ -1055,7 +1163,57 @@ bool toggleCallBackStatus(const String& dateStr, const String& id, bool done) {
       break;
     }
   }
-  return found && saveCallsForDate(dateStr);
+  bool saved = found && saveCallsForDate(dateStr);
+  if (saved) sendSerialCallsChanged(dateStr);
+  return saved;
+}
+
+String buildCallsJsonForDate(const String& dateStr) {
+  loadCallsForDate(dateStr);
+  String out = "[";
+  bool first = true;
+  bool ringMatchedExisting = false;
+  for (size_t i = 0; i < g_calls.size(); i++) {
+    const CallRecord& r = g_calls[i];
+    bool rowRinging = r.isRinging || (g_ringing && phoneNumbersMatch(g_ringNum, r.number) && dateStr == currentDateStr() && !r.calledBack && (long long)llabs(r.timestamp - g_ringTs) < 90);
+    if (rowRinging) ringMatchedExisting = true;
+    if (!first) out += ",";
+    first = false;
+    out += "{\"id\":\"" + jsonEscape(r.id) + "\",\"timestamp\":" + String((long long)r.timestamp) +
+           ",\"datetime\":\"" + jsonEscape(r.datetime) + "\",\"number\":\"" + jsonEscape(r.number) +
+           "\",\"name\":\"" + jsonEscape(r.name) + "\",\"type\":\"" + jsonEscape(r.type) +
+           "\",\"duration\":" + String(r.duration) + ",\"calledBack\":" + (r.calledBack ? "true" : "false") +
+           ",\"calledBackAt\":\"" + jsonEscape(r.calledBackAt) +
+           "\",\"isRinging\":" + (rowRinging ? "true" : "false") + "}";
+  }
+  if (!ringMatchedExisting && g_ringing && g_ringNum.length() && dateStr == currentDateStr()) {
+    long long rts = (g_ringTs > 1700000000) ? g_ringTs : (long long)time(nullptr);
+    String rdt = (rts > 1700000000) ? formatEpochDateTime(rts) : currentDateTimeStr();
+    String rid = g_ringId.length() ? g_ringId : ("ring_" + g_ringNum);
+    String rname = g_ringName.length() ? g_ringName : getEspText("unknown_caller");
+    if (!first) out += ",";
+    out += "{\"id\":\"" + jsonEscape(rid) + "\",\"timestamp\":" + String(rts) +
+           ",\"datetime\":\"" + jsonEscape(rdt) + "\",\"number\":\"" + jsonEscape(g_ringNum) +
+           "\",\"name\":\"" + jsonEscape(rname) + "\",\"type\":\"incoming\",\"duration\":0" +
+           ",\"calledBack\":false,\"calledBackAt\":\"\",\"isRinging\":true}";
+  }
+  out += "]";
+  return out;
+}
+
+String buildCsvForDate(const String& dateStr) {
+  loadCallsForDate(dateStr);
+  String d = cfgCsvDelim;
+  String csv = "\xEF\xBB\xBF";
+  csv += getEspText("csv_header");
+  if (d != ";") csv.replace(";", d);
+  csv += "\r\n";
+  for (size_t i = 0; i < g_calls.size(); i++) {
+    const CallRecord& r = g_calls[i];
+    String v = (r.type == "missed") ? getEspText("type_missed") : (r.type == "outgoing" ? getEspText("type_outgoing") : getEspText("type_incoming"));
+    csv += r.id + d + r.datetime + d + r.number + d + r.name + d + v + d + String(r.duration) + d + (r.calledBack ? getEspText("yes") : getEspText("no")) + d + r.calledBackAt + "\r\n";
+  }
+  return csv;
 }
 
 // ---------------- Dnevnik posredovanih SMS (/sms_log.csv) ----------------
@@ -1116,6 +1274,71 @@ void appendSmsLog(const String& sender, const String& target, const String& prev
 void updateOledDisplay();
 void notifyBleStatus();
 void notifyBleConfigJson(const String& payload);
+void handleUsbSerial();
+
+bool isUsbSerialHealthy() {
+  return lastUsbSerialActivityMs > 0 && (millis() - lastUsbSerialActivityMs < 35000UL);
+}
+
+void applyWifiPowerPolicy() {
+  WiFi.setSleep(!cfgNoSleep);
+  if (WiFi.getMode() != WIFI_MODE_NULL) {
+    esp_wifi_set_ps(cfgNoSleep ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM);
+  }
+}
+
+void writeLedHardware(bool on) {
+  if (cfgLedPin < 0 || cfgLedPin > 21) {
+    if (configuredLedHardwarePin >= 0) {
+      digitalWrite(configuredLedHardwarePin, cfgLedActiveLow ? HIGH : LOW);
+      configuredLedHardwarePin = -1;
+      ledHardwareIsOn = false;
+    }
+    return;
+  }
+  if (oledReady && cfgOledMode != "off" && (cfgLedPin == cfgOledSda || cfgLedPin == cfgOledScl)) {
+    return;
+  }
+  if (configuredLedHardwarePin != cfgLedPin) {
+    if (configuredLedHardwarePin >= 0) {
+      digitalWrite(configuredLedHardwarePin, cfgLedActiveLow ? HIGH : LOW);
+    }
+    pinMode(cfgLedPin, OUTPUT);
+    configuredLedHardwarePin = cfgLedPin;
+  }
+  int lvl = on ? (cfgLedActiveLow ? LOW : HIGH) : (cfgLedActiveLow ? HIGH : LOW);
+  digitalWrite(cfgLedPin, lvl);
+  ledHardwareIsOn = on;
+}
+
+void updateStatusLed() {
+  if (cfgLedPin < 0 || cfgLedPin > 21) {
+    writeLedHardware(false);
+    return;
+  }
+  unsigned long now = millis();
+  if (wifiConnectingNow || wifiScanningNow) {
+    if (now - lastLedFastToggleMs >= 120UL) {
+      lastLedFastToggleMs = now;
+      ledFastPhase = !ledFastPhase;
+      writeLedHardware(ledFastPhase);
+    }
+    return;
+  }
+  bool usbOk = isUsbSerialHealthy();
+  bool wifiHealthy = (!cfgWifiSsid.length()) || (!apMode && WiFi.status() == WL_CONNECTED) || usbOk;
+  bool allHealthy = bleClientConnected && wifiHealthy;
+  if (!allHealthy) {
+    writeLedHardware(true);
+    return;
+  }
+  unsigned long periodMs = (unsigned long)constrain(cfgLedHeartbeatSec, 1, 120) * 1000UL;
+  if (lastLedHeartbeatMs == 0 || (now - lastLedHeartbeatMs >= periodMs)) {
+    lastLedHeartbeatMs = now;
+  }
+  bool pulseOn = (now - lastLedHeartbeatMs) < 80UL;
+  writeLedHardware(pulseOn);
+}
 
 void setEspStatusBanner(const String& headline, const String& detail, bool markConnected) {
   statusHeadline = toOledAscii(headline);
@@ -1154,12 +1377,13 @@ void updateOledDisplay() {
   refreshTodayStatsCache(false);
 
   bool wifiOk = (!apMode && WiFi.status() == WL_CONNECTED);
+  bool usbOk = isUsbSerialHealthy();
   String ip = apMode ? WiFi.softAPIP().toString() : (wifiOk ? WiFi.localIP().toString() : "0.0.0.0");
   String dns = cfgHostname + ".local";
   String wifiName = apMode ? getOledText("setup_ap") : (wifiOk ? WiFi.SSID() : (cfgWifiSsid.length() ? ("!" + cfgWifiSsid) : getOledText("wifi_not_set")));
   String linksCompact = String(bleClientConnected ? "B+" : "B-") +
                         (wifiOk ? " W+" : (apMode ? " AP" : " W-")) +
-                        (isWebClientRecent() ? " H+" : "") +
+                        (usbOk ? " U+" : (isWebClientRecent() ? " H+" : "")) +
                         (cfgSmsFwdEnabled ? " S+" : "");
 
   oledClear();
@@ -1224,6 +1448,7 @@ void updateOledDisplay() {
 String buildBleStatusJson() {
   refreshTodayStatsCache(false);
   bool wifiOk = (!apMode && WiFi.status() == WL_CONNECTED);
+  bool usbOk = isUsbSerialHealthy();
   String ip = apMode ? WiFi.softAPIP().toString() : (wifiOk ? WiFi.localIP().toString() : "0.0.0.0");
   String dns = cfgHostname + ".local";
   int rssi = wifiOk ? WiFi.RSSI() : 0;
@@ -1232,6 +1457,7 @@ String buildBleStatusJson() {
          "\",\"ap\":" + (apMode ? "true" : "false") +
          ",\"wifiOk\":" + (wifiOk ? "true" : "false") +
          ",\"bleOk\":" + (bleClientConnected ? "true" : "false") +
+         ",\"usbOk\":" + (usbOk ? "true" : "false") +
          ",\"rssi\":" + String(rssi) +
          ",\"ssid\":\"" + jsonEscape(apMode ? "KlicLink-Setup" : (wifiOk ? WiFi.SSID() : cfgWifiSsid)) +
          "\",\"up\":" + String(millis() / 1000UL) +
@@ -1247,11 +1473,19 @@ String buildBleStatusJson() {
          ",\"lang\":\"" + jsonEscape(cfgLang) +
          "\",\"layout\":\"" + jsonEscape(cfgLayout) +
          "\",\"callActive\":" + (g_callActive ? "true" : "false") +
+         ",\"ringing\":" + (g_ringing ? "true" : "false") +
+         ",\"ringNum\":\"" + jsonEscape(g_ringNum) +
+         "\",\"ringName\":\"" + jsonEscape(g_ringName) +
+         "\",\"ledPin\":" + String(cfgLedPin) +
+         ",\"ledActiveLow\":" + (cfgLedActiveLow ? "true" : "false") +
+         ",\"ledHeartbeatSec\":" + String(cfgLedHeartbeatSec) +
+         ",\"noSleep\":" + (cfgNoSleep ? "true" : "false") +
          ",\"msg\":\"" + jsonEscape(stNote) + "\"}";
 }
 
 String buildBleConfigJson() {
   bool wifiOk = (!apMode && WiFi.status() == WL_CONNECTED);
+  bool usbOk = isUsbSerialHealthy();
   String ip = apMode ? WiFi.softAPIP().toString() : (wifiOk ? WiFi.localIP().toString() : "0.0.0.0");
   String dns = cfgHostname + ".local";
   int rssi = wifiOk ? WiFi.RSSI() : 0;
@@ -1262,6 +1496,7 @@ String buildBleConfigJson() {
          "\",\"ap\":" + (apMode ? "true" : "false") +
          ",\"wifiOk\":" + (wifiOk ? "true" : "false") +
          ",\"bleOk\":" + (bleClientConnected ? "true" : "false") +
+         ",\"usbOk\":" + (usbOk ? "true" : "false") +
          ",\"rssi\":" + String(rssi) +
          ",\"up\":" + String(millis() / 1000UL) +
          ",\"t\":\"" + jsonEscape(currentTimeShort()) +
@@ -1275,7 +1510,10 @@ String buildBleConfigJson() {
          "\",\"phoneLang\":\"" + jsonEscape(cfgPhoneLang) +
          "\",\"layout\":\"" + jsonEscape(cfgLayout) +
          "\",\"callActive\":" + (g_callActive ? "true" : "false") +
-         ",\"pending\":" + String(cachedPending) +
+         ",\"ringing\":" + (g_ringing ? "true" : "false") +
+         ",\"ringNum\":\"" + jsonEscape(g_ringNum) +
+         "\",\"ringName\":\"" + jsonEscape(g_ringName) +
+         "\",\"pending\":" + String(cachedPending) +
          ",\"done\":" + String(cachedDone) +
          ",\"rstPin\":" + String(cfgResetPin) +
          ",\"rstPrompt\":" + String(cfgResetPromptSec) +
@@ -1286,6 +1524,10 @@ String buildBleConfigJson() {
          ",\"smsFlt\":\"" + jsonEscape(cfgSmsFilter) +
          "\",\"autoDoneEn\":" + (cfgAutoDoneEnabled ? "true" : "false") +
          ",\"autoDoneSec\":" + String(cfgAutoDoneSec) +
+         ",\"ledPin\":" + String(cfgLedPin) +
+         ",\"ledActiveLow\":" + (cfgLedActiveLow ? "true" : "false") +
+         ",\"ledHeartbeatSec\":" + String(cfgLedHeartbeatSec) +
+         ",\"noSleep\":" + (cfgNoSleep ? "true" : "false") +
          ",\"msg\":\"" + jsonEscape(stNote) + "\"}";
 }
 
@@ -1447,6 +1689,7 @@ void setupBle() {
 // ---------------- WiFi, mDNS & Hostname ----------------
 void initWifiStaIdle() {
   apMode = false;
+  wifiConnectingNow = false;
   dnsServer.stop();
   WiFi.persistent(false);
   WiFi.softAPdisconnect(true);
@@ -1454,7 +1697,7 @@ void initWifiStaIdle() {
   delay(100);
   WiFi.setAutoReconnect(false);
   WiFi.disconnect(false);
-  WiFi.setSleep(false);
+  applyWifiPowerPolicy();
   if (!hasClientConnected) {
     statusHeadline = cfgWifiSsid.length() ? getOledText("wifi_no_conn") : getOledText("wifi_not_set");
     statusDetail = cfgWifiSsid.length() ? cfgWifiSsid : getOledText("set_in_app");
@@ -1464,11 +1707,12 @@ void initWifiStaIdle() {
 
 void startApMode() {
   apMode = true;
+  wifiConnectingNow = false;
   WiFi.persistent(false);
   WiFi.disconnect(false);
   delay(120);
   WiFi.mode(WIFI_AP_STA);
-  WiFi.setSleep(false);
+  applyWifiPowerPolicy();
   WiFi.softAP("KlicLink-Setup");
   delay(200);
   dnsServer.start(53, "*", WiFi.softAPIP());
@@ -1484,14 +1728,16 @@ bool connectToSavedWifi() {
   cfgWifiSsid.trim();
   if (!cfgWifiSsid.length()) return false;
   apMode = false;
+  wifiConnectingNow = true;
+  updateStatusLed();
   dnsServer.stop();
   WiFi.persistent(false);
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
-  delay(100);
+  delay(80);
   WiFi.disconnect(false, true);
-  delay(120);
-  WiFi.setSleep(false);
+  delay(100);
+  applyWifiPowerPolicy();
   WiFi.setAutoReconnect(true);
   WiFi.setHostname(cfgHostname.c_str());
   if (cfgWifiPass.length() > 0) {
@@ -1502,12 +1748,16 @@ bool connectToSavedWifi() {
   Serial.printf("[WiFi] Povezujem na '%s'...\n", cfgWifiSsid.c_str());
   unsigned long start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) {
-    delay(250);
+    updateStatusLed();
+    handleUsbSerial();
+    delay(60);
     yield();
   }
+  wifiConnectingNow = false;
   if (WiFi.status() == WL_CONNECTED) {
     Serial.print("[WiFi] Povezan! IP: ");
     Serial.println(WiFi.localIP());
+    applyWifiPowerPolicy();
     applyTimezone();
     configTime(0, 0, "pool.ntp.org", "time.nist.gov", "ntp1.arnes.si");
     applyTimezone();
@@ -1518,17 +1768,21 @@ bool connectToSavedWifi() {
       statusHeadline = "WiFi OK";
       statusDetail = WiFi.localIP().toString();
     }
+    updateStatusLed();
     return true;
   }
   Serial.printf("[WiFi] Povezava na '%s' ni uspela (status=%d)\n",
                 cfgWifiSsid.c_str(), (int)WiFi.status());
   WiFi.disconnect(false);
   delay(120);
+  updateStatusLed();
   return false;
 }
 
 int scanWifiSafe() {
   WiFi.scanDelete();
+  wifiScanningNow = true;
+  updateStatusLed();
   bool staConnected = (!apMode && WiFi.status() == WL_CONNECTED);
   if (!staConnected) {
     // Za skeniranje preklopi v cisti WIFI_STA brez AP in brez aktivnega STA povezovanja
@@ -1549,6 +1803,9 @@ int scanWifiSafe() {
     delay(180);
     n = WiFi.scanNetworks(false, false);
   }
+  wifiScanningNow = false;
+  applyWifiPowerPolicy();
+  updateStatusLed();
   Serial.printf("[WiFi] Skeniranje najdelo %d omrezij\n", n);
   return n;
 }
@@ -1597,7 +1854,10 @@ h3{margin-top:0;font-size:1.15rem}
 a.tel{color:var(--accent);text-decoration:none;font-weight:700;font-size:1.12rem;cursor:pointer;letter-spacing:.01em}a.tel:hover{text-decoration:underline}
 td.caller{font-size:1.08rem;font-weight:600}
 .dial-btn{background:rgba(16,185,129,.16);color:var(--ok);border:1px solid rgba(16,185,129,.35);border-radius:.5rem;padding:.24rem .55rem;font-size:.85rem;font-weight:600;cursor:pointer;margin-left:.5rem}
-.hang-btn{background:rgba(244,63,94,.16);color:var(--err);border:1px solid rgba(244,63,94,.4);border-radius:.5rem;padding:.24rem .55rem;font-size:.85rem;font-weight:600;cursor:pointer;margin-left:.5rem}
+.hang-btn{background:rgba(244,63,94,.22);color:var(--err);border:1px solid rgba(244,63,94,.55);border-radius:.5rem;padding:.24rem .55rem;font-size:.85rem;font-weight:700;cursor:pointer;margin-left:.5rem}
+@keyframes ringPulse{0%,100%{transform:scale(1) rotate(0deg);box-shadow:0 0 0 0 rgba(244,63,94,.45)}25%{transform:scale(1.06) rotate(-8deg)}50%{transform:scale(1.08) rotate(8deg);box-shadow:0 0 0 6px rgba(244,63,94,0)}75%{transform:scale(1.06) rotate(-5deg)}}
+.ring-badge{display:inline-flex;align-items:center;gap:4px;padding:.15rem .5rem;border-radius:999px;background:rgba(244,63,94,.22);color:var(--err);border:1px solid rgba(244,63,94,.45);font-size:.78rem;font-weight:700;margin-left:.45rem;animation:ringPulse 1s infinite}
+tr.ring-row{background:rgba(244,63,94,.08)}
 .clock-big{font-size:1.3rem;font-weight:700;color:var(--text)}
 </style></head><body>
 <header>
@@ -1733,6 +1993,10 @@ td.caller{font-size:1.08rem;font-weight:600}
       <div><label><span data-i18n="cfg_rst_prompt">Boot reset: wait for button (s)</span><br><input id="cfgRstPrompt" type="number" min="0" max="30" style="width:100%"></label></div>
       <div><label><span data-i18n="cfg_rst_hold">Boot reset: hold button (s)</span><br><input id="cfgRstHold" type="number" min="1" max="30" style="width:100%"></label></div>
       <div><label><span data-i18n="cfg_rst_pin">Reset button GPIO pin (default 9 = BOOT)</span><br><input id="cfgRstPin" type="number" min="0" max="21" style="width:100%"></label></div>
+      <div><label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-top:18px"><input type="checkbox" id="cfgNoSleep" class="cb" checked> <strong data-i18n="cfg_no_sleep">Keep Wi-Fi &amp; ESP32 always awake (No sleep)</strong></label></div>
+      <div><label><span data-i18n="cfg_led_pin">Blue LED GPIO pin (8 = SuperMini, -1 = Off)</span><br><input id="cfgLedPin" type="number" min="-1" max="21" value="8" style="width:100%"></label></div>
+      <div><label><span data-i18n="cfg_led_hb">Status LED heartbeat interval (1–120 s)</span><br><input id="cfgLedHeartbeat" type="number" min="1" max="120" value="15" style="width:100%"></label></div>
+      <div><label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-top:18px"><input type="checkbox" id="cfgLedActiveLow" class="cb" checked> <span data-i18n="cfg_led_active_low">LED Active-LOW (SuperMini onboard blue LED)</span></label></div>
     </div>
     <p class="sub" style="margin-top:10px" data-i18n="cfg_rst_desc">On ESP32 reboot, the screen shows a press prompt for the configured seconds (default 3s). Holding the button counts down (default 5s), then clears settings and storage on release.</p>
     <div style="margin-top:14px"><button class="btn primary" data-i18n="btn_save_cfg" onclick="saveSettings()">Save settings</button><span id="cfgMsg" style="margin-left:10px;color:var(--ok)"></span></div>
@@ -1754,7 +2018,7 @@ en:{
   opt_portrait_full:'Portrait (Active top / Done bottom)',opt_landscape_full:'Landscape (Side by side)',opt_auto_full:'Auto (by screen width)',
   pane_todo:'To call',pane_done:'Done (gray)',th_number:'Number',th_caller:'Caller',th_type:'Type',th_time:'Time',th_dur:'Duration',th_called_at:'Called back at',
   th_sender:'Sender',th_target:'Target',th_msg:'Message',th_status:'Status',
-  type_missed:'Missed',type_outgoing:'Outgoing',type_incoming:'Incoming',
+  type_missed:'Missed',type_outgoing:'Outgoing',type_incoming:'Incoming',type_ringing:'Ringing',
   btn_call:'📞 Call',btn_hangup:'✕ Hang up',
   empty_todo:'No pending calls.',empty_done:'No completed calls.',empty_logs:'No logs.',empty_log_day:'No records for this day.',empty_sms:'No forwarded SMS yet.',
   sms_title:'Automatic SMS Forwarding (Phone ↔ ESP32-C3)',sms_desc:'When enabled and the phone receives an SMS, KlicLink automatically forwards it to the target number. Changes saved here are pushed to the phone via BLE.',
@@ -1771,6 +2035,7 @@ en:{
   cfg_oled:'Small OLED display on C3',opt_off:'Disabled',cfg_pins:'OLED I2C Pins (SDA / SCL)',cfg_theme:'UI Theme',opt_dark:'Dark',opt_light:'Light',cfg_accent:'Accent Color',
   cfg_font:'Global UI Font Size:',cfg_delim:'CSV Delimiter',opt_semi:'Semicolon (;)',opt_comma:'Comma (,)',cfg_autodone:'Auto-mark done when duration exceeds:',
   cfg_rst_prompt:'Boot reset: wait for button (s)',cfg_rst_hold:'Boot reset: hold button (s)',cfg_rst_pin:'Reset button GPIO pin (default 9 = BOOT)',
+  cfg_no_sleep:'Keep Wi-Fi & ESP32 always awake (No sleep)',cfg_led_pin:'Blue LED GPIO pin (8 = SuperMini, -1 = Off)',cfg_led_hb:'Status LED heartbeat interval (1–120 s)',cfg_led_active_low:'LED Active-LOW (SuperMini onboard blue LED)',
   cfg_rst_desc:'On ESP32 reboot, the screen prompts to press for the configured seconds (default 3s). Holding counts down (default 5s), then clears settings and memory on release.',
   btn_save_cfg:'Save settings',bk_title:'Backup, Restore & Factory Reset',bk_download:'Download Backup (.json)',bk_restore:'Restore',bk_reset:'Reset everything & wipe memory',
   dial_sending:'Sending call to phone: ',dial_sent:'Calling on phone: ',dial_no_ble:'Phone is not connected via BLE',dial_try_tel:'Try local calling (tel:)?',
@@ -1786,7 +2051,7 @@ sl:{
   opt_portrait_full:'Pokončno (Aktivni zgoraj / Opravljeno spodaj)',opt_landscape_full:'Ležeče (Vzporedno 2 stolpca)',opt_auto_full:'Samodejno (glede na širino)',
   pane_todo:'Še potrebno poklicati',pane_done:'Opravljeno (sivo)',th_number:'Številka',th_caller:'Klicatelj',th_type:'Vrsta',th_time:'Čas',th_dur:'Trajanje',th_called_at:'Poklicano ob',
   th_sender:'Pošiljatelj',th_target:'Ciljna št.',th_msg:'Sporočilo',th_status:'Status',
-  type_missed:'Zgrešen',type_outgoing:'Narejen',type_incoming:'Prejet',
+  type_missed:'Zgrešen',type_outgoing:'Narejen',type_incoming:'Prejet',type_ringing:'Zvoni',
   btn_call:'📞 Pokliči',btn_hangup:'✕ Prekini',
   empty_todo:'Ni čakajočih klicev.',empty_done:'Ni označenih klicev.',empty_logs:'Ni logov.',empty_log_day:'Datoteka za ta dan je prazna.',empty_sms:'Še ni posredovanih SMS sporočil.',
   sms_title:'Samodejno posredovanje SMS sporočil (Telefon ↔ ESP32-C3)',sms_desc:'Ko je funkcija vklopljena in telefon prejme SMS, ga KlicLink samodejno posreduje na nastavljeno številko. Spremembe se takoj pošljejo na telefon preko BLE.',
@@ -1803,6 +2068,7 @@ sl:{
   cfg_oled:'Mali OLED zaslon na C3',opt_off:'Izklopljen',cfg_pins:'OLED I2C Pini (SDA / SCL)',cfg_theme:'Tema vmesnika',opt_dark:'Temna',opt_light:'Svetla',cfg_accent:'Barva poudarka',
   cfg_font:'Velikost pisave za celoten vmesnik:',cfg_delim:'CSV ločilo',opt_semi:'Podpičje (;)',opt_comma:'Vejica (,)',cfg_autodone:'Samodejno označi kot opravljeno pri trajanju nad:',
   cfg_rst_prompt:'Reset ob zagonu: čakanje na gumb (s)',cfg_rst_hold:'Reset ob zagonu: držanje gumba (s)',cfg_rst_pin:'GPIO pin gumba za reset (privzeto 9 = BOOT)',
+  cfg_no_sleep:'Ohrani Wi-Fi in ESP32 vedno budna (Brez spanja)',cfg_led_pin:'GPIO pin modre LED (8 = SuperMini, -1 = Izklop)',cfg_led_hb:'Interval srčnega utripa statusne LED (1–120 s)',cfg_led_active_low:'LED aktivna LOW (vgrajena modra LED na SuperMini)',
   cfg_rst_desc:'Ob restartu ESP32 najprej prikaže poziv in čaka nastavljeno število sekund (privzeto 3 s). Ko gumb pritisnete, odšteva čas držanja (privzeto 5 s), nato pobriše pomnilnik.',
   btn_save_cfg:'Shrani nastavitve',bk_title:'Backup, Restore & Tovarniška ponastavitev',bk_download:'Prenesi Backup (.json)',bk_restore:'Obnovi',bk_reset:'Ponastavi vse in počisti pomnilnik',
   dial_sending:'Pošiljam klic na telefon: ',dial_sent:'Kličem na telefonu: ',dial_no_ble:'Telefon ni povezan preko BLE',dial_try_tel:'Želite poskusiti lokalno klicanje (tel:)?',
@@ -1818,7 +2084,7 @@ de:{
   opt_portrait_full:'Hochformat (Aktiv oben / Erledigt unten)',opt_landscape_full:'Querformat (2 Spalten)',opt_auto_full:'Auto (nach Bildschirmbreite)',
   pane_todo:'Anzurufen',pane_done:'Erledigt (grau)',th_number:'Nummer',th_caller:'Anrufer',th_type:'Typ',th_time:'Zeit',th_dur:'Dauer',th_called_at:'Zurückgerufen am',
   th_sender:'Absender',th_target:'Ziel',th_msg:'Nachricht',th_status:'Status',
-  type_missed:'Verpasst',type_outgoing:'Ausgehend',type_incoming:'Eingehend',
+  type_missed:'Verpasst',type_outgoing:'Ausgehend',type_incoming:'Eingehend',type_ringing:'Klingelt',
   btn_call:'📞 Anrufen',btn_hangup:'✕ Auflegen',
   empty_todo:'Keine offenen Anrufe.',empty_done:'Keine erledigten Anrufe.',empty_logs:'Keine Logs.',empty_log_day:'Keine Einträge für diesen Tag.',empty_sms:'Noch keine weitergeleiteten SMS.',
   sms_title:'Automatische SMS-Weiterleitung (Telefon ↔ ESP32-C3)',sms_desc:'Wenn aktiv, leitet KlicLink eingehende SMS automatisch an die Zielnummer weiter. Änderungen werden per BLE ans Telefon gesendet.',
@@ -1835,6 +2101,7 @@ de:{
   cfg_oled:'Kleines OLED-Display am C3',opt_off:'Deaktiviert',cfg_pins:'OLED I2C-Pins (SDA / SCL)',cfg_theme:'Design',opt_dark:'Dunkel',opt_light:'Hell',cfg_accent:'Akzentfarbe',
   cfg_font:'Globale Schriftgröße:',cfg_delim:'CSV-Trennzeichen',opt_semi:'Semikolon (;)',opt_comma:'Komma (,)',cfg_autodone:'Auto-Erledigt wenn Dauer über:',
   cfg_rst_prompt:'Boot-Reset: Wartezeit Taste (s)',cfg_rst_hold:'Boot-Reset: Haltezeit Taste (s)',cfg_rst_pin:'Reset-Taster GPIO-Pin (Standard 9 = BOOT)',
+  cfg_no_sleep:'WLAN & ESP32 immer wach halten (Kein Schlaf)',cfg_led_pin:'Blaue LED GPIO-Pin (8 = SuperMini, -1 = Aus)',cfg_led_hb:'Status-LED Heartbeat-Intervall (1–120 s)',cfg_led_active_low:'LED Active-LOW (SuperMini blaue LED)',
   cfg_rst_desc:'Beim Neustart zeigt der Bildschirm die Aufforderung (Standard 3s). Gedrückt halten zählt herunter (Standard 5s) und löscht beim Loslassen Speicher und Einstellungen.',
   btn_save_cfg:'Einstellungen speichern',bk_title:'Backup, Wiederherstellung & Werkseinstellungen',bk_download:'Backup herunterladen (.json)',bk_restore:'Wiederherstellen',bk_reset:'Alles zurücksetzen & Speicher löschen',
   dial_sending:'Sende Anruf ans Telefon: ',dial_sent:'Rufe am Telefon an: ',dial_no_ble:'Telefon nicht per BLE verbunden',dial_try_tel:'Lokalen Anruf (tel:) versuchen?',
@@ -1850,7 +2117,7 @@ hr:{
   opt_portrait_full:'Okomito (Aktivni gore / Završeno dolje)',opt_landscape_full:'Vodoravno (Usporedno 2 stupca)',opt_auto_full:'Automatski (po širini ekrana)',
   pane_todo:'Potrebno nazvati',pane_done:'Završeno (sivo)',th_number:'Broj',th_caller:'Pozivatelj',th_type:'Vrsta',th_time:'Vrijeme',th_dur:'Trajanje',th_called_at:'Nazvano u',
   th_sender:'Pošiljatelj',th_target:'Ciljni br.',th_msg:'Poruka',th_status:'Status',
-  type_missed:'Propušten',type_outgoing:'Odlazni',type_incoming:'Dolazni',
+  type_missed:'Propušten',type_outgoing:'Odlazni',type_incoming:'Dolazni',type_ringing:'Zvoni',
   btn_call:'📞 Nazovi',btn_hangup:'✕ Prekini',
   empty_todo:'Nema poziva na čekanju.',empty_done:'Nema označenih poziva.',empty_logs:'Nema zapisa.',empty_log_day:'Nema zapisa za taj dan.',empty_sms:'Još nema proslijeđenih SMS poruka.',
   sms_title:'Automatsko prosljeđivanje SMS-a (Telefon ↔ ESP32-C3)',sms_desc:'Kada je uključeno i telefon primi SMS, KlicLink ga automatski prosljeđuje na ciljni broj. Promjene se odmah šalju na telefon putem BLE-a.',
@@ -1867,6 +2134,7 @@ hr:{
   cfg_oled:'Mali OLED zaslon na C3',opt_off:'Isključen',cfg_pins:'OLED I2C Pinovi (SDA / SCL)',cfg_theme:'Tema sučelja',opt_dark:'Tamna',opt_light:'Svijetla',cfg_accent:'Boja naglaska',
   cfg_font:'Veličina fonta za cijelo sučelje:',cfg_delim:'CSV razdjelnik',opt_semi:'Točka-zarez (;)',opt_comma:'Zarez (,)',cfg_autodone:'Automatski označi završeno ako traje više od:',
   cfg_rst_prompt:'Reset pri pokretanju: čekanje tipke (s)',cfg_rst_hold:'Reset pri pokretanju: držanje tipke (s)',cfg_rst_pin:'GPIO pin tipke za reset (zadano 9 = BOOT)',
+  cfg_no_sleep:'Drži Wi-Fi i ESP32 uvijek budnima (Bez spavanja)',cfg_led_pin:'GPIO pin plave LED (8 = SuperMini, -1 = Isključeno)',cfg_led_hb:'Interval otkucaja statusne LED (1–120 s)',cfg_led_active_low:'LED aktivna LOW (ugrađena plava LED na SuperMini)',
   cfg_rst_desc:'Pri restartu ESP32 prikazuje upit i čeka zadani broj sekundi (zadano 3s). Držanjem tipke odbrojava (zadano 5s), zatim briše postavke i memoriju.',
   btn_save_cfg:'Spremi postavke',bk_title:'Backup, Obnova & Tvornički reset',bk_download:'Preuzmi Backup (.json)',bk_restore:'Obnovi',bk_reset:'Resetiraj sve i očisti memoriju',
   dial_sending:'Šaljem poziv na telefon: ',dial_sent:'Zovem na telefonu: ',dial_no_ble:'Telefon nije povezan preko BLE-a',dial_try_tel:'Želite li pokušati lokalni poziv (tel:)?',
@@ -1875,7 +2143,7 @@ hr:{
   reset_c2:'Zadnje upozorenje 2/2: Svi podaci u ESP32 memoriji bit će TRAJNO obrisani. Nastaviti?',
   reset_done:'ESP32-C3 se resetira i ponovo pokreće.',calls_word:'poziva',ui_synced:'Ažurirano!'
 }};
-let allCalls=[],timer=null,clockOffsetMs=0,curLang='en',curPhoneLang='en',curLayout='portrait',gCallActive=false;
+let allCalls=[],timer=null,clockOffsetMs=0,curLang='en',curPhoneLang='en',curLayout='portrait',gCallActive=false,gRinging=false,gRingNum='',gRingName='';
 function T(k){return (I18N[curLang]||I18N.en)[k]||I18N.en[k]||k;}
 function applyLang(l){
   curLang=I18N[l]?l:'en';
@@ -1902,7 +2170,7 @@ function applyLayout(lay){
 }
 function updateCallActiveUi(){
   const hb=document.getElementById('hangBarBtn');
-  if(hb){hb.style.display=gCallActive?'inline-block':'none';hb.textContent=T('btn_hangup_bar');}
+  if(hb){hb.style.display=(gCallActive||gRinging)?'inline-block':'none';hb.textContent=T('btn_hangup_bar');}
 }
 function todayISO(){const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10);}
 document.getElementById('datePick').value=todayISO();
@@ -1940,7 +2208,11 @@ async function pollState(){
   try{
     const r=await fetch('/api/state');const st=await r.json();
     let needRender=false;
-    if(typeof st.callActive==='boolean'&&st.callActive!==gCallActive){gCallActive=st.callActive;updateCallActiveUi();needRender=true;}
+    const prevRing=gRinging,prevRingNum=gRingNum;
+    if(typeof st.callActive==='boolean'&&st.callActive!==gCallActive){gCallActive=st.callActive;needRender=true;}
+    if(typeof st.ringing==='boolean'){gRinging=st.ringing;gRingNum=st.ringNum||'';gRingName=st.ringName||'';}
+    if(gRinging!==prevRing||gRingNum!==prevRingNum){needRender=true;}
+    updateCallActiveUi();
     if(st.lang&&st.lang!==curLang){applyLang(st.lang);needRender=false;}
     if(st.phoneLang&&st.phoneLang!==curPhoneLang){curPhoneLang=st.phoneLang;const cp=document.getElementById('cfgPhoneLang');if(cp)cp.value=curPhoneLang;}
     if(st.layout&&st.layout!==curLayout){applyLayout(st.layout);}
@@ -1958,16 +2230,18 @@ function renderTables(){
   const todo=allCalls.filter(c=>!c.calledBack&&(c.number.toLowerCase().includes(q)||c.name.toLowerCase().includes(q)));
   const done=allCalls.filter(c=>c.calledBack&&(c.number.toLowerCase().includes(q)||c.name.toLowerCase().includes(q)));
   document.getElementById('todoCount').textContent=todo.length;document.getElementById('doneCount').textContent=done.length;
+  const anyCallLive=(gCallActive||gRinging);
   const rowNum=(c)=>{
-    const btnCls=gCallActive?'hang-btn':'dial-btn';
-    const btnTxt=gCallActive?T('btn_hangup'):T('btn_call');
-    return `<a class="tel" href="tel:${escHtml(c.number)}" data-num="${escHtml(c.number)}" data-name="${escHtml(c.name)}" onclick="return dialFromElem(this,event)">${escHtml(c.number)}</a><button type="button" class="${btnCls}" data-num="${escHtml(c.number)}" data-name="${escHtml(c.name)}" onclick="toggleCallHangup(this,event)">${btnTxt}</button>`;
+    const btnCls=anyCallLive?'hang-btn':'dial-btn';
+    const btnTxt=anyCallLive?T('btn_hangup'):T('btn_call');
+    const ringHtml=c.isRinging?`<span class="ring-badge">🔔 ${escHtml(T('type_ringing'))}</span>`:'';
+    return `<a class="tel" href="tel:${escHtml(c.number)}" data-num="${escHtml(c.number)}" data-name="${escHtml(c.name)}" onclick="return dialFromElem(this,event)">${escHtml(c.number)}</a><button type="button" class="${btnCls}" data-num="${escHtml(c.number)}" data-name="${escHtml(c.name)}" onclick="toggleCallHangup(this,event)">${btnTxt}</button>${ringHtml}`;
   };
-  document.getElementById('todoBody').innerHTML=todo.length?todo.slice().reverse().map(c=>`<tr><td><input type="checkbox" class="cb" onchange="toggleCall('${escHtml(c.id)}',true)"></td><td class="mono">${rowNum(c)}</td><td class="caller">${escHtml(c.name)}</td><td>${typeBadge(c.type)}</td><td class="mono">${escHtml(c.datetime.slice(11))}</td><td class="mono">${fmtDur(c.duration)}</td></tr>`).join(''):`<tr><td colspan="6" class="empty">${T('empty_todo')}</td></tr>`;
+  document.getElementById('todoBody').innerHTML=todo.length?todo.slice().reverse().map(c=>`<tr class="${c.isRinging?'ring-row':''}"><td><input type="checkbox" class="cb" onchange="toggleCall('${escHtml(c.id)}',true)"></td><td class="mono">${rowNum(c)}</td><td class="caller">${escHtml(c.name)}</td><td>${typeBadge(c.type)}</td><td class="mono">${escHtml(c.datetime.slice(11))}</td><td class="mono">${fmtDur(c.duration)}</td></tr>`).join(''):`<tr><td colspan="6" class="empty">${T('empty_todo')}</td></tr>`;
   document.getElementById('doneBody').innerHTML=done.length?done.slice().reverse().map(c=>`<tr class="done-row"><td><input type="checkbox" class="cb" checked onchange="toggleCall('${escHtml(c.id)}',false)"></td><td class="mono">${rowNum(c)}</td><td class="caller">${escHtml(c.name)}</td><td>${typeBadge(c.type)}</td><td class="mono">${escHtml(c.datetime.slice(11))}</td><td class="mono">${escHtml(c.calledBackAt||'')}</td></tr>`).join(''):`<tr><td colspan="6" class="empty">${T('empty_done')}</td></tr>`;
 }
 function toggleCallHangup(el,ev){
-  if(gCallActive)return hangupCall(ev);
+  if(gCallActive||gRinging)return hangupCall(ev);
   return dialFromElem(el,ev);
 }
 async function dialFromElem(el,ev){
@@ -1979,7 +2253,7 @@ async function dialFromElem(el,ev){
   try{
     const r=await fetch('/api/dial',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({num,name})});
     const res=await r.json();
-    if(res.ok){gCallActive=true;updateCallActiveUi();renderTables();st.style.color='var(--ok)';st.textContent=T('dial_sent')+num;}
+    if(res.ok){gCallActive=true;gRinging=false;updateCallActiveUi();renderTables();st.style.color='var(--ok)';st.textContent=T('dial_sent')+num;}
     else{st.style.color='var(--err)';st.textContent=T('dial_no_ble');if(confirm(T('dial_no_ble')+'\n'+T('dial_try_tel')))window.location.href='tel:'+num;}
   }catch(e){st.style.color='var(--err)';st.textContent=T('err_conn');}
   setTimeout(()=>{st.textContent='';},6000);
@@ -1992,7 +2266,7 @@ async function hangupCall(ev){
   try{
     const r=await fetch('/api/hangup',{method:'POST'});
     const res=await r.json();
-    if(res.ok){gCallActive=false;updateCallActiveUi();renderTables();}
+    if(res.ok){gCallActive=false;gRinging=false;updateCallActiveUi();renderTables();}
     st.style.color=res.ok?'var(--ok)':'var(--err)';
     st.textContent=res.ok?T('hang_sent'):T('dial_no_ble');
   }catch(e){st.style.color='var(--err)';st.textContent=T('err_conn');}
@@ -2031,7 +2305,9 @@ async function saveWifi(){const ssid=document.getElementById('wifiSsid').value,p
 async function loadSettings(){
   const r=await fetch('/api/settings');const s=await r.json();
   if(s.serverEpoch&&s.serverEpoch>1700000000){clockOffsetMs=(s.serverEpoch*1000)-Date.now();tickClock();}
-  if(typeof s.callActive==='boolean'){gCallActive=s.callActive;updateCallActiveUi();}
+  if(typeof s.callActive==='boolean'){gCallActive=s.callActive;}
+  if(typeof s.ringing==='boolean'){gRinging=s.ringing;gRingNum=s.ringNum||'';gRingName=s.ringName||'';}
+  updateCallActiveUi();
   curPhoneLang=s.phoneLang||'en';
   const cp=document.getElementById('cfgPhoneLang');if(cp)cp.value=curPhoneLang;
   applyLayout(s.layout||'portrait');
@@ -2045,6 +2321,10 @@ async function loadSettings(){
   document.getElementById('cfgAutoDoneEn').checked=(s.autoDoneEnabled!==false);
   syncAutoDoneInput(s.autoDoneSec??120);
   document.getElementById('cfgRstPrompt').value=s.resetPromptSec??3;document.getElementById('cfgRstHold').value=s.resetHoldSec??5;document.getElementById('cfgRstPin').value=s.resetPin??9;
+  document.getElementById('cfgNoSleep').checked=(s.noSleep!==false);
+  document.getElementById('cfgLedPin').value=(s.ledPin!==undefined)?s.ledPin:8;
+  document.getElementById('cfgLedHeartbeat').value=s.ledHeartbeatSec??15;
+  document.getElementById('cfgLedActiveLow').checked=(s.ledActiveLow!==false);
   document.getElementById('smsEnabled').checked=!!s.smsFwdEnabled;
   document.getElementById('smsTargetNum').value=s.smsFwdNum||'';
   document.getElementById('smsIncludeSender').checked=s.smsIncludeSender!==false;
@@ -2087,8 +2367,9 @@ async function loadSmsLogs(){
 }
 async function saveSettings(){
   const rp=parseInt(cfgRstPrompt.value);const rh=parseInt(cfgRstHold.value);const rpin=parseInt(cfgRstPin.value);
+  const lpin=parseInt(cfgLedPin.value);const lhb=parseInt(cfgLedHeartbeat.value);
   const fsc=parseInt(cfgFontScale.value)||100;const ads=parseInt(cfgAutoDoneSec.value)||120;
-  const body={deviceName:cfgName.value,hostname:cfgHost.value,tzPosix:cfgTz.value,oledMode:cfgOled.value,oledSda:parseInt(cfgSda.value)||5,oledScl:parseInt(cfgScl.value)||6,theme:cfgTheme.value,accent:cfgAccent.value,fontScale:fsc,csvDelim:cfgDelim.value,lang:cfgLang.value,phoneLang:cfgPhoneLang.value,layout:cfgLayout.value,autoDoneEnabled:cfgAutoDoneEn.checked,autoDoneSec:Math.min(300,Math.max(1,ads)),resetPromptSec:isNaN(rp)?3:rp,resetHoldSec:isNaN(rh)?5:rh,resetPin:isNaN(rpin)?9:rpin};
+  const body={deviceName:cfgName.value,hostname:cfgHost.value,tzPosix:cfgTz.value,oledMode:cfgOled.value,oledSda:parseInt(cfgSda.value)||5,oledScl:parseInt(cfgScl.value)||6,theme:cfgTheme.value,accent:cfgAccent.value,fontScale:fsc,csvDelim:cfgDelim.value,lang:cfgLang.value,phoneLang:cfgPhoneLang.value,layout:cfgLayout.value,autoDoneEnabled:cfgAutoDoneEn.checked,autoDoneSec:Math.min(300,Math.max(1,ads)),resetPromptSec:isNaN(rp)?3:rp,resetHoldSec:isNaN(rh)?5:rh,resetPin:isNaN(rpin)?9:rpin,noSleep:cfgNoSleep.checked,ledPin:isNaN(lpin)?8:lpin,ledActiveLow:cfgLedActiveLow.checked,ledHeartbeatSec:isNaN(lhb)?15:Math.min(120,Math.max(1,lhb))};
   await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   loadSettings();cfgMsg.textContent=T('saved');setTimeout(()=>cfgMsg.textContent='',2500);
 }
@@ -2121,19 +2402,7 @@ void handleCaptiveRedirect() {
 void handleApiCalls() {
   markWebClientActivity();
   String dateStr = server.hasArg("date") ? server.arg("date") : currentDateStr();
-  loadCallsForDate(dateStr);
-  String out = "[";
-  for (size_t i = 0; i < g_calls.size(); i++) {
-    const CallRecord& r = g_calls[i];
-    if (i > 0) out += ",";
-    out += "{\"id\":\"" + jsonEscape(r.id) + "\",\"timestamp\":" + String((long long)r.timestamp) +
-           ",\"datetime\":\"" + jsonEscape(r.datetime) + "\",\"number\":\"" + jsonEscape(r.number) +
-           "\",\"name\":\"" + jsonEscape(r.name) + "\",\"type\":\"" + jsonEscape(r.type) +
-           "\",\"duration\":" + String(r.duration) + ",\"calledBack\":" + (r.calledBack ? "true" : "false") +
-           ",\"calledBackAt\":\"" + jsonEscape(r.calledBackAt) + "\"}";
-  }
-  out += "]";
-  server.send(200, "application/json; charset=utf-8", out);
+  server.send(200, "application/json; charset=utf-8", buildCallsJsonForDate(dateStr));
 }
 
 void handleApiToggle() {
@@ -2141,22 +2410,13 @@ void handleApiToggle() {
   bool ok = toggleCallBackStatus(dateStr, server.arg("id"), server.arg("done") == "1");
   notifyBleStatus();
   updateOledDisplay();
+  sendSerialStateEvent();
   server.send(ok ? 200 : 404, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
 }
 
 void handleApiExport() {
   String dateStr = server.hasArg("date") ? server.arg("date") : currentDateStr();
-  loadCallsForDate(dateStr);
-  String d = cfgCsvDelim;
-  String csv = "\xEF\xBB\xBF";
-  csv += getEspText("csv_header");
-  if (d != ";") csv.replace(";", d);
-  csv += "\r\n";
-  for (size_t i = 0; i < g_calls.size(); i++) {
-    const CallRecord& r = g_calls[i];
-    String v = (r.type == "missed") ? getEspText("type_missed") : (r.type == "outgoing" ? getEspText("type_outgoing") : getEspText("type_incoming"));
-    csv += r.id + d + r.datetime + d + r.number + d + r.name + d + v + d + String(r.duration) + d + (r.calledBack ? getEspText("yes") : getEspText("no")) + d + r.calledBackAt + "\r\n";
-  }
+  String csv = buildCsvForDate(dateStr);
   server.sendHeader("Content-Disposition", "attachment; filename=\"kliclink_" + dateStr + ".csv\"");
   server.send(200, "text/csv; charset=utf-8", csv);
 }
@@ -2225,30 +2485,48 @@ void handleWifiSave() {
   scheduleRestart(getOledText("wifi_saved"), ssid, 800);
 }
 
-void handleApiState() {
-  markWebClientActivity();
+String buildStateJsonString() {
   refreshTodayStatsCache(false);
+  bool wifiOk = (!apMode && WiFi.status() == WL_CONNECTED);
+  bool usbOk = isUsbSerialHealthy();
   String j = "{";
+  j += "\"ev\":\"state\",";
   j += "\"callActive\":" + String(g_callActive ? "true" : "false") + ",";
+  j += "\"ringing\":" + String(g_ringing ? "true" : "false") + ",";
+  j += "\"ringNum\":\"" + jsonEscape(g_ringNum) + "\",";
+  j += "\"ringName\":\"" + jsonEscape(g_ringName) + "\",";
   j += "\"lang\":\"" + jsonEscape(cfgLang) + "\",";
   j += "\"phoneLang\":\"" + jsonEscape(cfgPhoneLang) + "\",";
   j += "\"layout\":\"" + jsonEscape(cfgLayout) + "\",";
+  j += "\"theme\":\"" + jsonEscape(cfgTheme) + "\",";
+  j += "\"accent\":\"" + jsonEscape(cfgAccent) + "\",";
+  j += "\"fontScale\":" + String(cfgFontScale) + ",";
   j += "\"pending\":" + String(cachedPending) + ",";
   j += "\"done\":" + String(cachedDone) + ",";
   j += "\"bleOk\":" + String(bleClientConnected ? "true" : "false") + ",";
+  j += "\"wifiOk\":" + String(wifiOk ? "true" : "false") + ",";
+  j += "\"usbOk\":" + String(usbOk ? "true" : "false") + ",";
+  j += "\"ledPin\":" + String(cfgLedPin) + ",";
+  j += "\"ledActiveLow\":" + String(cfgLedActiveLow ? "true" : "false") + ",";
+  j += "\"ledHeartbeatSec\":" + String(cfgLedHeartbeatSec) + ",";
+  j += "\"noSleep\":" + String(cfgNoSleep ? "true" : "false") + ",";
+  j += "\"serverEpoch\":" + String((long long)time(nullptr)) + ",";
   j += "\"t\":\"" + jsonEscape(currentTimeShort()) + "\"";
   j += "}";
-  server.send(200, "application/json; charset=utf-8", j);
+  return j;
 }
 
-void handleGetSettings() {
-  markWebClientActivity();
+String buildSettingsJsonString(const String& evName = "") {
   bool wifiOk = (!apMode && WiFi.status() == WL_CONNECTED);
+  bool usbOk = isUsbSerialHealthy();
   String ip = apMode ? WiFi.softAPIP().toString() : (wifiOk ? WiFi.localIP().toString() : "0.0.0.0");
   String dns = cfgHostname + ".local";
   int rssi = wifiOk ? WiFi.RSSI() : 0;
   String stNote = statusHeadline + (statusDetail.length() ? (": " + statusDetail) : "");
   String j = "{";
+  if (evName.length()) {
+    j += "\"ev\":\"" + jsonEscape(evName) + "\",";
+  }
   j += "\"wifiSsid\":\"" + jsonEscape(cfgWifiSsid) + "\",";
   j += "\"deviceName\":\"" + jsonEscape(cfgDeviceName) + "\",";
   j += "\"hostname\":\"" + jsonEscape(cfgHostname) + "\",";
@@ -2257,6 +2535,7 @@ void handleGetSettings() {
   j += "\"ap\":" + String(apMode ? "true" : "false") + ",";
   j += "\"wifiOk\":" + String(wifiOk ? "true" : "false") + ",";
   j += "\"bleOk\":" + String(bleClientConnected ? "true" : "false") + ",";
+  j += "\"usbOk\":" + String(usbOk ? "true" : "false") + ",";
   j += "\"rssi\":" + String(rssi) + ",";
   j += "\"up\":" + String(millis() / 1000UL) + ",";
   j += "\"espTime\":\"" + jsonEscape(currentTimeShort()) + "\",";
@@ -2279,6 +2558,9 @@ void handleGetSettings() {
   j += "\"phoneLang\":\"" + jsonEscape(cfgPhoneLang) + "\",";
   j += "\"layout\":\"" + jsonEscape(cfgLayout) + "\",";
   j += "\"callActive\":" + String(g_callActive ? "true" : "false") + ",";
+  j += "\"ringing\":" + String(g_ringing ? "true" : "false") + ",";
+  j += "\"ringNum\":\"" + jsonEscape(g_ringNum) + "\",";
+  j += "\"ringName\":\"" + jsonEscape(g_ringName) + "\",";
   j += "\"refreshMs\":" + String(cfgRefreshMs) + ",";
   j += "\"resetPin\":" + String(cfgResetPin) + ",";
   j += "\"resetPromptSec\":" + String(cfgResetPromptSec) + ",";
@@ -2288,9 +2570,31 @@ void handleGetSettings() {
   j += "\"smsFwdEnabled\":" + String(cfgSmsFwdEnabled ? "true" : "false") + ",";
   j += "\"smsFwdNum\":\"" + jsonEscape(cfgSmsFwdNum) + "\",";
   j += "\"smsIncludeSender\":" + String(cfgSmsIncludeSender ? "true" : "false") + ",";
-  j += "\"smsFilter\":\"" + jsonEscape(cfgSmsFilter) + "\"";
+  j += "\"smsFilter\":\"" + jsonEscape(cfgSmsFilter) + "\",";
+  j += "\"ledPin\":" + String(cfgLedPin) + ",";
+  j += "\"ledActiveLow\":" + String(cfgLedActiveLow ? "true" : "false") + ",";
+  j += "\"ledHeartbeatSec\":" + String(cfgLedHeartbeatSec) + ",";
+  j += "\"noSleep\":" + String(cfgNoSleep ? "true" : "false");
   j += "}";
-  server.send(200, "application/json; charset=utf-8", j);
+  return j;
+}
+
+void sendSerialStateEvent() {
+  Serial.println(buildStateJsonString());
+}
+
+void sendSerialCallsChanged(const String& dateStr) {
+  Serial.println("{\"ev\":\"calls_changed\",\"date\":\"" + jsonEscape(dateStr) + "\"}");
+}
+
+void handleApiState() {
+  markWebClientActivity();
+  server.send(200, "application/json; charset=utf-8", buildStateJsonString());
+}
+
+void handleGetSettings() {
+  markWebClientActivity();
+  server.send(200, "application/json; charset=utf-8", buildSettingsJsonString());
 }
 
 void handlePostSettings() {
@@ -2300,6 +2604,7 @@ void handlePostSettings() {
   bool smsChanged = false;
   bool autoDoneChanged = false;
   bool uiChanged = false;
+  bool hwChanged = false;
   bool hasPhoneLang = false;
   bool rebootNeeded = false;
   s = extractJsonStr(body, "deviceName"); if (s.length() && s != cfgDeviceName) { cfgDeviceName = s; rebootNeeded = true; }
@@ -2314,6 +2619,22 @@ void handlePostSettings() {
   if (rpr >= 0 && rpr <= 30) cfgResetPromptSec = rpr;
   int rhl = (int)extractJsonLong(body, "resetHoldSec", cfgResetHoldSec);
   if (rhl >= 1 && rhl <= 30) cfgResetHoldSec = rhl;
+  if (body.indexOf("\"ledPin\"") >= 0) {
+    int lp = (int)extractJsonLong(body, "ledPin", cfgLedPin);
+    if (lp >= -1 && lp <= 21) { cfgLedPin = lp; hwChanged = true; }
+  }
+  if (body.indexOf("\"ledActiveLow\"") >= 0) {
+    cfgLedActiveLow = extractJsonBool(body, "ledActiveLow", cfgLedActiveLow);
+    hwChanged = true;
+  }
+  if (body.indexOf("\"ledHeartbeatSec\"") >= 0) {
+    int lhb = (int)extractJsonLong(body, "ledHeartbeatSec", cfgLedHeartbeatSec);
+    if (lhb >= 1 && lhb <= 120) { cfgLedHeartbeatSec = lhb; hwChanged = true; }
+  }
+  if (body.indexOf("\"noSleep\"") >= 0) {
+    cfgNoSleep = extractJsonBool(body, "noSleep", cfgNoSleep);
+    hwChanged = true;
+  }
   if (body.indexOf("\"autoDoneEnabled\"") >= 0) {
     cfgAutoDoneEnabled = extractJsonBool(body, "autoDoneEnabled", cfgAutoDoneEnabled);
     autoDoneChanged = true;
@@ -2364,6 +2685,8 @@ void handlePostSettings() {
   s = extractJsonStr(body, "csvDelim"); if (s == ";" || s == ",") cfgCsvDelim = s;
   saveConfig();
   applyTimezone();
+  applyWifiPowerPolicy();
+  updateStatusLed();
   initOled();
   setEspStatusBanner(getOledText("settings_ok"), smsChanged ? "SMS OK" : (uiChanged ? (cfgLang + "/" + cfgLayout) : getOledText("updated")), true);
   updateOledDisplay();
@@ -2377,6 +2700,9 @@ void handlePostSettings() {
   }
   if (autoDoneChanged) {
     notifyBleConfigJson(buildBleAutoDoneJson());
+  }
+  if (uiChanged || hwChanged || autoDoneChanged) {
+    sendSerialStateEvent();
   }
   server.send(200, "application/json", rebootNeeded ? "{\"ok\":true,\"reboot\":true}" : "{\"ok\":true}");
   if (rebootNeeded) {
@@ -2445,12 +2771,14 @@ void handleApiDial() {
     return;
   }
   String payload = "{\"ev\":\"dial\",\"num\":\"" + jsonEscape(num) + "\",\"name\":\"" + jsonEscape(name) + "\"}";
+  g_ringing = false;
   g_callActive = true;
   notifyBleConfigJson(payload);
   notifyBleStatus();
   lastCallerBanner = num;
   setEspStatusBanner(getOledText("call_active"), num, true);
   updateOledDisplay();
+  sendSerialStateEvent();
   server.send(200, "application/json; charset=utf-8", "{\"ok\":true,\"msg\":\"" + jsonEscape(getEspText("dial_sent_prefix") + num) + "\"}");
 }
 
@@ -2461,10 +2789,12 @@ void handleApiHangup() {
     return;
   }
   g_callActive = false;
+  g_ringing = false;
   notifyBleConfigJson("{\"ev\":\"hangup\"}");
   notifyBleStatus();
   setEspStatusBanner(getOledText("hangup"), getOledText("call_ended"), true);
   updateOledDisplay();
+  sendSerialStateEvent();
   server.send(200, "application/json; charset=utf-8", "{\"ok\":true,\"msg\":\"" + jsonEscape(getEspText("hangup_sent")) + "\"}");
 }
 
@@ -2575,42 +2905,124 @@ void processBleConfigCommand(const String& json) {
     String host = extractJsonStr(json, "host"); host.trim();
     String tz = extractJsonStr(json, "tz"); tz.trim();
     String oled = extractJsonStr(json, "oled"); oled.trim();
-    if (dev.length()) cfgDeviceName = dev;
+    bool doReboot = extractJsonBool(json, "reboot", true);
+    bool hwOnly = false;
+    if (dev.length() && dev != cfgDeviceName) cfgDeviceName = dev;
     if (host.length()) {
       host.toLowerCase();
       host.replace(" ", "-");
-      cfgHostname = host;
+      if (host != cfgHostname) cfgHostname = host;
     }
     if (tz.length()) cfgTzPosix = tz;
     if (oled == "72x40" || oled == "128x64" || oled == "off") cfgOledMode = oled;
+    if (json.indexOf("\"ledPin\"") >= 0) {
+      int lp = (int)extractJsonLong(json, "ledPin", cfgLedPin);
+      if (lp >= -1 && lp <= 21) { cfgLedPin = lp; hwOnly = true; }
+    }
+    if (json.indexOf("\"ledActiveLow\"") >= 0) {
+      cfgLedActiveLow = extractJsonBool(json, "ledActiveLow", cfgLedActiveLow);
+      hwOnly = true;
+    }
+    if (json.indexOf("\"ledHeartbeatSec\"") >= 0) {
+      int lhb = (int)extractJsonLong(json, "ledHeartbeatSec", cfgLedHeartbeatSec);
+      if (lhb >= 1 && lhb <= 120) { cfgLedHeartbeatSec = lhb; hwOnly = true; }
+    }
+    if (json.indexOf("\"noSleep\"") >= 0) {
+      cfgNoSleep = extractJsonBool(json, "noSleep", cfgNoSleep);
+      hwOnly = true;
+    }
     saveConfig();
     applyTimezone();
+    applyWifiPowerPolicy();
+    updateStatusLed();
+    notifyBleStatus();
     notifyBleConfigJson(buildBleConfigJson());
-    notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":true,\"msg\":\"" + jsonEscape(getEspText("device_saved_reboot")) + "\"}");
-    scheduleRestart(getOledText("dev_cfg"), getOledText("rebooting"), 950);
+    sendSerialStateEvent();
+    if (doReboot) {
+      notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":true,\"msg\":\"" + jsonEscape(getEspText("device_saved_reboot")) + "\"}");
+      scheduleRestart(getOledText("dev_cfg"), getOledText("rebooting"), 950);
+    } else {
+      setEspStatusBanner(getOledText("settings_ok"), hwOnly ? "HW OK" : getOledText("updated"), true);
+      updateOledDisplay();
+      notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":false,\"msg\":\"" + jsonEscape(getOledText("settings_ok")) + "\"}");
+    }
   } else if (cmd == "set_ui") {
     String l = extractJsonStr(json, "lang"); l.trim(); l.toLowerCase();
     String pl = extractJsonStr(json, "phoneLang"); pl.trim(); pl.toLowerCase();
     String lay = extractJsonStr(json, "layout"); lay.trim(); lay.toLowerCase();
+    String th = extractJsonStr(json, "theme"); th.trim(); th.toLowerCase();
     bool changed = false;
     if (l == "en" || l == "sl" || l == "de" || l == "hr") { cfgLang = l; changed = true; }
     if (pl == "en" || pl == "sl" || pl == "de" || pl == "hr") { cfgPhoneLang = pl; changed = true; }
     if (lay == "portrait" || lay == "landscape" || lay == "auto") { cfgLayout = lay; changed = true; }
+    if (th == "dark" || th == "light") { cfgTheme = th; changed = true; }
+    if (json.indexOf("\"ledPin\"") >= 0) {
+      int lp = (int)extractJsonLong(json, "ledPin", cfgLedPin);
+      if (lp >= -1 && lp <= 21) { cfgLedPin = lp; changed = true; }
+    }
+    if (json.indexOf("\"ledActiveLow\"") >= 0) {
+      cfgLedActiveLow = extractJsonBool(json, "ledActiveLow", cfgLedActiveLow);
+      changed = true;
+    }
+    if (json.indexOf("\"ledHeartbeatSec\"") >= 0) {
+      int lhb = (int)extractJsonLong(json, "ledHeartbeatSec", cfgLedHeartbeatSec);
+      if (lhb >= 1 && lhb <= 120) { cfgLedHeartbeatSec = lhb; changed = true; }
+    }
+    if (json.indexOf("\"noSleep\"") >= 0) {
+      cfgNoSleep = extractJsonBool(json, "noSleep", cfgNoSleep);
+      changed = true;
+    }
     if (changed) {
       saveConfig();
+      applyWifiPowerPolicy();
+      updateStatusLed();
       setEspStatusBanner("UI OK", cfgLang + "/" + cfgLayout, true);
       updateOledDisplay();
       notifyBleStatus();
       notifyBleConfigJson(buildBleConfigJson());
+      sendSerialStateEvent();
     }
     notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":false,\"msg\":\"UI OK (" + cfgLang + ")\"}");
   } else if (cmd == "call_state") {
-    g_callActive = extractJsonBool(json, "active", g_callActive);
-    if (g_callActive) {
-      setEspStatusBanner(getOledText("call_active"), lastCallerBanner, true);
+    String st = extractJsonStr(json, "state");
+    st.trim(); st.toLowerCase();
+    bool hasRingingField = (json.indexOf("\"ringing\"") >= 0);
+    bool reqRinging = hasRingingField ? extractJsonBool(json, "ringing", false) : (st == "ringing");
+    bool reqActive = extractJsonBool(json, "active", st == "active");
+    String num = extractJsonStr(json, "num"); num.trim();
+    String name = extractJsonStr(json, "name"); name.trim();
+    long long ts = extractJsonLong(json, "ts", 0);
+    if (ts <= 0) ts = (long long)time(nullptr);
+
+    if (st == "ringing" || reqRinging) {
+      g_ringing = true;
+      g_callActive = false;
+      if (num.length()) {
+        g_ringNum = num;
+        g_ringName = name.length() ? name : getEspText("unknown_caller");
+        g_ringTs = ts;
+        g_ringId = "ring_" + num;
+        lastCallerBanner = num;
+      }
+      setEspStatusBanner(getOledText("ringing"), g_ringNum.length() ? g_ringNum : lastCallerBanner, true);
+    } else if (st == "active" || reqActive) {
+      g_ringing = false;
+      g_callActive = true;
+      if (num.length()) lastCallerBanner = num;
+      setEspStatusBanner(getOledText("call_active"), num.length() ? num : lastCallerBanner, true);
+    } else {
+      g_ringing = false;
+      g_callActive = false;
+      g_ringNum = "";
+      g_ringName = "";
+      g_ringTs = 0;
+      g_ringId = "";
+      setEspStatusBanner(getOledText("call_ended"), lastCallerBanner, true);
     }
     notifyBleStatus();
     updateOledDisplay();
+    sendSerialStateEvent();
+    sendSerialCallsChanged(currentDateStr());
   } else if (cmd == "reboot") {
     notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":true,\"msg\":\"" + jsonEscape(getEspText("reboot_ack")) + "\"}");
     scheduleRestart(getOledText("rebooting"), "ESP32-C3...", 750);
@@ -2635,6 +3047,161 @@ void processBleConfigCommand(const String& json) {
   }
 }
 
+// ---------------- USB Web Serial JSON Protocol (115200 baud) ----------------
+void processUsbSerialCommand(const String& json) {
+  bool firstUsb = !isUsbSerialHealthy();
+  lastUsbSerialActivityMs = millis();
+  if (firstUsb) {
+    setEspStatusBanner(getOledText("usb_conn"), "Web Serial", true);
+    updateOledDisplay();
+    notifyBleStatus();
+  }
+  updateStatusLed();
+
+  String cmd = extractJsonStr(json, "cmd");
+  cmd.trim(); cmd.toLowerCase();
+  String reqId = extractJsonStr(json, "reqId");
+
+  if (cmd == "get_status" || cmd == "get_cfg") {
+    Serial.println(buildSettingsJsonString("status"));
+  } else if (cmd == "ping") {
+    sendSerialStateEvent();
+  } else if (cmd == "get_calls") {
+    String dateStr = extractJsonStr(json, "date");
+    dateStr.trim();
+    if (!dateStr.length()) dateStr = currentDateStr();
+    Serial.println("{\"ev\":\"calls\",\"date\":\"" + jsonEscape(dateStr) + "\",\"calls\":" + buildCallsJsonForDate(dateStr) + "}");
+  } else if (cmd == "toggle") {
+    String dateStr = extractJsonStr(json, "date");
+    dateStr.trim();
+    if (!dateStr.length()) dateStr = currentDateStr();
+    String id = extractJsonStr(json, "id");
+    bool done = extractJsonBool(json, "done", true);
+    bool ok = toggleCallBackStatus(dateStr, id, done);
+    notifyBleStatus();
+    updateOledDisplay();
+    Serial.println("{\"ev\":\"toggle_ack\",\"ok\":" + String(ok ? "true" : "false") +
+                   ",\"id\":\"" + jsonEscape(id) +
+                   "\",\"date\":\"" + jsonEscape(dateStr) + "\"}");
+  } else if (cmd == "dial") {
+    String num = extractJsonStr(json, "num"); num.trim();
+    String name = extractJsonStr(json, "name"); name.trim();
+    if (!num.length()) {
+      Serial.println("{\"ev\":\"dial_ack\",\"ok\":false,\"msg\":\"" + jsonEscape(getEspText("missing_num")) + "\"}");
+      return;
+    }
+    if (!bleClientConnected) {
+      Serial.println("{\"ev\":\"dial_ack\",\"ok\":false,\"msg\":\"" + jsonEscape(getEspText("no_ble")) + "\"}");
+      return;
+    }
+    g_ringing = false;
+    g_callActive = true;
+    String payload = "{\"ev\":\"dial\",\"num\":\"" + jsonEscape(num) + "\",\"name\":\"" + jsonEscape(name) + "\"}";
+    notifyBleConfigJson(payload);
+    notifyBleStatus();
+    lastCallerBanner = num;
+    setEspStatusBanner(getOledText("call_active"), num, true);
+    updateOledDisplay();
+    sendSerialStateEvent();
+    Serial.println("{\"ev\":\"dial_ack\",\"ok\":true,\"msg\":\"" + jsonEscape(getEspText("dial_sent_prefix") + num) + "\"}");
+  } else if (cmd == "hangup") {
+    if (!bleClientConnected) {
+      Serial.println("{\"ev\":\"hangup_ack\",\"ok\":false,\"msg\":\"" + jsonEscape(getEspText("no_ble")) + "\"}");
+      return;
+    }
+    g_callActive = false;
+    g_ringing = false;
+    notifyBleConfigJson("{\"ev\":\"hangup\"}");
+    notifyBleStatus();
+    setEspStatusBanner(getOledText("hangup"), getOledText("call_ended"), true);
+    updateOledDisplay();
+    sendSerialStateEvent();
+    Serial.println("{\"ev\":\"hangup_ack\",\"ok\":true,\"msg\":\"" + jsonEscape(getEspText("hangup_sent")) + "\"}");
+  } else if (cmd == "export") {
+    String dateStr = extractJsonStr(json, "date");
+    dateStr.trim();
+    if (!dateStr.length()) dateStr = currentDateStr();
+    String csv = buildCsvForDate(dateStr);
+    Serial.println("{\"ev\":\"export\",\"date\":\"" + jsonEscape(dateStr) +
+                   "\",\"filename\":\"kliclink_" + jsonEscape(dateStr) + ".csv\",\"csv\":\"" + jsonEscape(csv) + "\"}");
+  } else if (cmd == "set_ui" || cmd == "set_settings") {
+    bool uiChanged = false;
+    bool hasPhoneLang = false;
+    bool autoDoneChanged = false;
+    String s;
+    s = extractJsonStr(json, "lang"); s.trim(); s.toLowerCase();
+    if (s == "en" || s == "sl" || s == "de" || s == "hr") { cfgLang = s; uiChanged = true; }
+    if (json.indexOf("\"phoneLang\"") >= 0) {
+      s = extractJsonStr(json, "phoneLang"); s.trim(); s.toLowerCase();
+      if (s == "en" || s == "sl" || s == "de" || s == "hr") { cfgPhoneLang = s; hasPhoneLang = true; uiChanged = true; }
+    }
+    s = extractJsonStr(json, "layout"); s.trim(); s.toLowerCase();
+    if (s == "portrait" || s == "landscape" || s == "auto") { cfgLayout = s; uiChanged = true; }
+    s = extractJsonStr(json, "theme"); s.trim(); s.toLowerCase();
+    if (s == "dark" || s == "light") { cfgTheme = s; }
+    s = extractJsonStr(json, "accent"); s.trim();
+    if (s.length()) { cfgAccent = s; }
+    if (json.indexOf("\"fontScale\"") >= 0) {
+      int fsc = (int)extractJsonLong(json, "fontScale", cfgFontScale);
+      if (fsc >= 75 && fsc <= 160) cfgFontScale = fsc;
+    }
+    s = extractJsonStr(json, "csvDelim");
+    if (s == ";" || s == ",") cfgCsvDelim = s;
+    if (json.indexOf("\"ledPin\"") >= 0) {
+      int lp = (int)extractJsonLong(json, "ledPin", cfgLedPin);
+      if (lp >= -1 && lp <= 21) cfgLedPin = lp;
+    }
+    if (json.indexOf("\"ledActiveLow\"") >= 0) {
+      cfgLedActiveLow = extractJsonBool(json, "ledActiveLow", cfgLedActiveLow);
+    }
+    if (json.indexOf("\"ledHeartbeatSec\"") >= 0) {
+      int lhb = (int)extractJsonLong(json, "ledHeartbeatSec", cfgLedHeartbeatSec);
+      if (lhb >= 1 && lhb <= 120) cfgLedHeartbeatSec = lhb;
+    }
+    if (json.indexOf("\"noSleep\"") >= 0) {
+      cfgNoSleep = extractJsonBool(json, "noSleep", cfgNoSleep);
+    }
+    if (json.indexOf("\"autoDoneEnabled\"") >= 0) {
+      cfgAutoDoneEnabled = extractJsonBool(json, "autoDoneEnabled", cfgAutoDoneEnabled);
+      autoDoneChanged = true;
+    }
+    if (json.indexOf("\"autoDoneSec\"") >= 0) {
+      int ads = (int)extractJsonLong(json, "autoDoneSec", cfgAutoDoneSec);
+      if (ads >= 1 && ads <= 300) { cfgAutoDoneSec = ads; autoDoneChanged = true; }
+    }
+    saveConfig();
+    applyWifiPowerPolicy();
+    updateStatusLed();
+    setEspStatusBanner(getOledText("settings_ok"), cfgLang + "/" + cfgLayout, true);
+    updateOledDisplay();
+    notifyBleStatus();
+    notifyBleConfigJson(buildBleConfigJson());
+    if (uiChanged) notifyBleConfigJson(buildBleUiConfigJson(hasPhoneLang));
+    if (autoDoneChanged) notifyBleConfigJson(buildBleAutoDoneJson());
+    Serial.println(buildSettingsJsonString("status"));
+    Serial.println("{\"ev\":\"set_ui_ack\",\"ok\":true,\"reqId\":\"" + jsonEscape(reqId) + "\"}");
+  }
+}
+
+void handleUsbSerial() {
+  while (Serial.available() > 0) {
+    char c = (char)Serial.read();
+    if (c == '\r' || c == '\n') {
+      usbRxBuffer.trim();
+      if (usbRxBuffer.length() > 0 && usbRxBuffer.startsWith("{")) {
+        processUsbSerialCommand(usbRxBuffer);
+      }
+      usbRxBuffer = "";
+    } else {
+      if (usbRxBuffer.length() < 2048) {
+        usbRxBuffer += c;
+      } else {
+        usbRxBuffer = "";
+      }
+    }
+  }
+}
+
 // ---------------- Arduino Setup & Loop ----------------
 void setup() {
   Serial.begin(115200);
@@ -2647,11 +3214,14 @@ void setup() {
     loadSmsLogs();
     refreshTodayStatsCache(true);
   }
+  writeLedHardware(false);
   initOled();
   checkBootFactoryReset();
   if (!connectToSavedWifi()) initWifiStaIdle();
+  applyWifiPowerPolicy();
   setupBle();
   updateOledDisplay();
+  updateStatusLed();
 
   server.on("/", HTTP_GET, handleRoot);
   server.on("/generate_204", HTTP_GET, handleCaptiveRedirect);
@@ -2681,6 +3251,8 @@ void setup() {
 void loop() {
   if (apMode) dnsServer.processNextRequest();
   server.handleClient();
+  handleUsbSerial();
+  updateStatusLed();
 
   if (pendingRestart && (long)(millis() - restartAtMs) >= 0) {
     Serial.println("[SYS] Ponovni zagon ESP32-C3 z novimi nastavitvami...");
@@ -2697,6 +3269,7 @@ void loop() {
     setEspStatusBanner(getOledText("time_ok"), currentTimeShort(), true);
     notifyBleStatus();
     updateOledDisplay();
+    sendSerialStateEvent();
   }
 
   std::vector<String> chunks;
@@ -2740,6 +3313,7 @@ void loop() {
 
   if (millis() - lastStatusNotifyMs > 8000) {
     lastStatusNotifyMs = millis();
+    applyWifiPowerPolicy();
     notifyBleStatus();
   }
   if (millis() - lastOledRefreshMs > 3000) {

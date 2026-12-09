@@ -113,6 +113,7 @@ fun KlicLinkApp(
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.onPermissionsChanged()
                 viewModel.refreshBluetoothState()
+                viewModel.refreshBatteryOptimizationState()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -269,7 +270,8 @@ fun KlicLinkApp(
                             onSendTestSms = viewModel::sendTestForwardedSms,
                             onRequestPermissions = {
                                 permissionLauncher.launch(viewModel.requiredPermissionsList())
-                            }
+                            },
+                            onShareUsbHtmlEmail = { viewModel.shareUsbHtmlEmail(context) }
                         )
                     }
                     composable(ROUTE_SETTINGS) {
@@ -278,6 +280,8 @@ fun KlicLinkApp(
                             onSetAutoSync = viewModel::setAutoSync,
                             onSetAutoReconnect = viewModel::setAutoReconnect,
                             onSetBackgroundService = viewModel::setBackgroundService,
+                            onSetKeepAwake = viewModel::setKeepAwakeEnabled,
+                            onRequestIgnoreBatteryOpt = { viewModel.openBatteryOptimizationPrompt(context) },
                             onSetDirectionFilters = viewModel::setDirectionFilters,
                             onSetViewLayout = viewModel::setViewLayout,
                             onSetAppLanguage = viewModel::setAppLanguage,
@@ -287,6 +291,7 @@ fun KlicLinkApp(
                             onScanWifi = viewModel::scanEspWifi,
                             onSaveWifi = viewModel::saveEspWifi,
                             onSaveDeviceConfig = viewModel::saveEspDeviceConfig,
+                            onSaveHardwareConfig = viewModel::saveEspHardwareSettings,
                             onRebootEsp = viewModel::rebootEsp,
                             onRefreshStatus = viewModel::refreshEspStatus,
                             onSaveResetConfig = viewModel::saveEspResetConfig,
@@ -296,6 +301,7 @@ fun KlicLinkApp(
                             onRequestPermissions = {
                                 permissionLauncher.launch(viewModel.requiredPermissionsList())
                             },
+                            onShareUsbHtmlEmail = { viewModel.shareUsbHtmlEmail(context) },
                             onOpenWebUi = { ip ->
                                 val url = if (ip.startsWith("http")) ip else "http://$ip/"
                                 runCatching {

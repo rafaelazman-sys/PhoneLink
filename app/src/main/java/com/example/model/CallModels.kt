@@ -25,7 +25,8 @@ data class CallRecord(
     val timestampSec: Long,
     val durationSec: Int,
     val syncStatus: SyncStatus = SyncStatus.PENDING,
-    val isTestPacket: Boolean = false
+    val isTestPacket: Boolean = false,
+    val isRinging: Boolean = false
 ) {
     fun toBleJson(): String {
         val obj = JSONObject()
@@ -86,14 +87,26 @@ data class EspStatusInfo(
     val autoDoneEnabled: Boolean = true,
     val autoDoneSec: Int = 120,
     val lang: String = "en",
-    val layout: String = "portrait"
+    val layout: String = "portrait",
+    val ringing: Boolean = false,
+    val ringNumber: String = "",
+    val ringName: String = "",
+    val usbConnected: Boolean = false,
+    val ledPin: Int = 8,
+    val ledActiveLow: Boolean = true,
+    val ledHeartbeatSec: Int = 15,
+    val noSleep: Boolean = true
 )
 
 data class EspDeviceConfig(
     val deviceName: String = "KlicLink-ESP32C3",
     val hostname: String = "kliclink",
     val tzPosix: String = "CET-1CEST,M3.5.0,M10.5.0/3",
-    val oledMode: String = "72x40"
+    val oledMode: String = "72x40",
+    val ledPin: Int = 8,
+    val ledActiveLow: Boolean = true,
+    val ledHeartbeatSec: Int = 15,
+    val noSleep: Boolean = true
 )
 
 data class EspWifiNetwork(
