@@ -9,6 +9,7 @@ import android.os.Looper
 import android.provider.Telephony
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
+import com.example.KlicLinkContainer
 import com.example.ble.EspBleManager
 import com.example.data.AppPreferencesRepository
 import com.example.data.AppSettings
@@ -113,20 +114,21 @@ class CallSyncCoordinator(
                         includeSender = req.includeSender ?: settings.smsIncludeSender,
                         keywordFilter = ""
                     )
+                    val str = KlicLinkContainer.currentStrings()
                     if (target.isBlank()) {
                         recordSmsForward(
                             sender = "ESP32 Test",
-                            target = "(ni nastavljeno)",
-                            preview = "Testni SMS s spleta ni bil poslan — manjka ciljna številka.",
+                            target = str.notConfiguredShort,
+                            preview = str.testSmsWebMissingNum,
                             success = false,
-                            detailMessage = "Manjka ciljna telefonska številka za testni SMS."
+                            detailMessage = str.testSmsWebMissingShort
                         )
                     } else {
                         val res = withContext(Dispatchers.IO) {
                             SmsForwarder.forwardSms(
                                 context = appContext,
                                 sender = "+38641000000",
-                                body = "Testno sporočilo iz ESP32 spletnega vmesnika KlicLink.",
+                                body = str.testSmsWebBody,
                                 config = cfg,
                                 senderNameOverride = "KlicLink ESP32 Test"
                             )
@@ -134,7 +136,7 @@ class CallSyncCoordinator(
                         recordSmsForward(
                             sender = "KlicLink ESP32 Test",
                             target = target,
-                            preview = "Testno sporočilo iz ESP32 spletnega vmesnika KlicLink.",
+                            preview = str.testSmsWebBody,
                             success = res.forwarded,
                             detailMessage = res.message
                         )
@@ -153,8 +155,12 @@ class CallSyncCoordinator(
                             keywordFilter = ev.config.keywordFilter
                         )
                         if (ev.fromLiveWebEdit) {
-                            _syncMessage.value =
-                                "SMS posredovanje posodobljeno s spleta (${if (ev.config.enabled) "VKLOPLJENO" else "IZKLOPLJENO"})."
+                            val str = KlicLinkContainer.currentStrings()
+                            _syncMessage.value = if (ev.config.enabled) {
+                                str.syncSmsWebUpdatedOn
+                            } else {
+                                str.syncSmsWebUpdatedOff
+                            }
                         }
                     } else {
                         val local = prefsRepo.settingsFlow.first()
@@ -187,6 +193,13 @@ class CallSyncCoordinator(
                 bleManager.uiConfigEvents.collect { ev ->
                     if (ev.fromLiveWebEdit) {
                         ev.lang?.let { prefsRepo.setEspLanguage(it) }
+                        ev.phoneLang?.let { pl ->
+                            val clean = pl.trim().lowercase()
+                            if (clean == "en" || clean == "sl" || clean == "de" || clean == "hr") {
+                                com.example.KlicLinkContainer.currentLanguageCode = clean
+                                prefsRepo.setAppLanguage(clean)
+                            }
+                        }
                         ev.layout?.let { prefsRepo.setViewLayout(it) }
                     }
                 }
@@ -447,8 +460,9 @@ class CallSyncCoordinator(
     }
 
     suspend fun syncPendingCalls(): Int = syncMutex.withLock {
+        val str = KlicLinkContainer.currentStrings()
         if (bleManager.connectionState.value !is BleConnectionState.Connected) {
-            _syncMessage.value = "Najprej povežite ESP32-C3 preko BLE."
+            _syncMessage.value = str.syncConnectEspFirst
             return@withLock 0
         }
 
@@ -462,7 +476,7 @@ class CallSyncCoordinator(
 
         if (candidates.isEmpty()) {
             _isSyncing.value = false
-            _syncMessage.value = "Vsi klici so že sinhronizirani z ESP32."
+            _syncMessage.value = str.syncAllSynced
             return@withLock 0
         }
 
@@ -482,17 +496,19 @@ class CallSyncCoordinator(
         }
 
         _isSyncing.value = false
+        val endStr = KlicLinkContainer.currentStrings()
         _syncMessage.value = if (sentCount > 0) {
-            "Sinhroniziranih $sentCount klicev na ESP32-C3."
+            endStr.syncSyncedCount.format(sentCount)
         } else {
-            "Prenos na ESP32-C3 ni uspel."
+            endStr.syncTransferFailed
         }
         sentCount
     }
 
     suspend fun sendSingleCall(call: CallRecord): Boolean = syncMutex.withLock {
+        val str = KlicLinkContainer.currentStrings()
         if (bleManager.connectionState.value !is BleConnectionState.Connected) {
-            _syncMessage.value = "ESP32-C3 ni povezan."
+            _syncMessage.value = str.syncEspNotConnected
             return@withLock false
         }
         updateCallStatus(call.id, SyncStatus.SENDING)
@@ -502,10 +518,10 @@ class CallSyncCoordinator(
                 prefsRepo.markCallSynced(call.id, call.timestampSec)
             }
             updateCallStatus(call.id, SyncStatus.SYNCED)
-            _syncMessage.value = "Klic (${call.number}) poslan na ESP32-C3."
+            _syncMessage.value = str.syncSingleCallSent.format(call.number)
         } else {
             updateCallStatus(call.id, SyncStatus.FAILED)
-            _syncMessage.value = "Napaka pri pošiljanju klica."
+            _syncMessage.value = str.syncSingleCallError
         }
         ok
     }
@@ -515,7 +531,7 @@ class CallSyncCoordinator(
         val testRecord = CallRecord(
             id = "test_$nowSec",
             number = "+38641123456",
-            callerName = "Testni Klicatelj",
+            callerName = KlicLinkContainer.currentStrings().testCallerName,
             direction = CallDirection.MISSED,
             timestampSec = nowSec,
             durationSec = 0,

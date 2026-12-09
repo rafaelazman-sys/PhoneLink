@@ -1,19 +1,25 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
@@ -21,6 +27,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -39,7 +46,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,17 +63,13 @@ import com.example.ui.components.EspLiveStatusCard
 import com.example.ui.components.EspResetTimersCard
 import com.example.ui.components.EspWifiSettingsCard
 import com.example.ui.components.SmsForwardingCard
-import com.example.ui.theme.AmberPending
+import com.example.ui.i18n.AppLanguage
+import com.example.ui.i18n.DataViewLayout
+import com.example.ui.i18n.LocalStrings
+import com.example.ui.theme.CoralError
 import com.example.ui.theme.EmeraldSynced
 
-private enum class SettingsTab(val title: String, val tag: String) {
-    CALLS("Klici", "tab_settings_calls"),
-    SMS("SMS", "tab_settings_sms"),
-    ESP_WIFI("ESP32 WiFi", "tab_settings_wifi"),
-    SYSTEM("Sistem", "tab_settings_system")
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     state: KlicLinkUiState,
@@ -84,14 +90,24 @@ fun SettingsScreen(
     onSendTestSms: (SmsForwardConfig) -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenWebUi: (String) -> Unit,
+    onSetViewLayout: (String, String) -> Unit,
+    onSetAppLanguage: (String) -> Unit,
+    onSetEspLanguage: (String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val str = LocalStrings.current
     val s = state.settings
     val isConnected = state.connectionState is BleConnectionState.Connected
     val targetHost = state.espStatus?.ip?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
         ?: s.manualEspIp.ifBlank { "192.168.4.1" }
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
-    val tabs = SettingsTab.entries
+
+    val tabs = listOf(
+        str.tabCalls to "tab_settings_calls",
+        str.tabSms to "tab_settings_sms",
+        str.tabWifi to "tab_settings_wifi",
+        str.tabSystem to "tab_settings_system"
+    )
 
     Column(
         modifier = modifier.fillMaxSize(),
@@ -103,18 +119,18 @@ fun SettingsScreen(
                 .fillMaxWidth()
                 .widthIn(max = 840.dp)
         ) {
-            tabs.forEachIndexed { index, tab ->
+            tabs.forEachIndexed { index, (title, tag) ->
                 Tab(
                     selected = selectedTabIndex == index,
                     onClick = { selectedTabIndex = index },
                     text = {
                         Text(
-                            text = tab.title,
+                            text = title,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     },
-                    modifier = Modifier.testTag(tab.tag)
+                    modifier = Modifier.testTag(tag)
                 )
             }
         }
@@ -127,8 +143,8 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                when (tabs[selectedTabIndex]) {
-                    SettingsTab.CALLS -> {
+                when (selectedTabIndex) {
+                    0 -> { // CALLS tab
                         item {
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -138,27 +154,27 @@ fun SettingsScreen(
                                     modifier = Modifier.padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Text("BLE prenos in stalno delovanje", style = MaterialTheme.typography.titleMedium)
+                                    Text(str.bleAndBgTitle, style = MaterialTheme.typography.titleMedium)
 
                                     SettingSwitchRow(
-                                        title = "Samodejni prenos po klicu",
-                                        subtitle = "Takoj po končanem klicu pošlje podatke na ESP32-C3",
+                                        title = str.autoSyncTitle,
+                                        subtitle = str.autoSyncDesc,
                                         checked = s.autoSyncEnabled,
                                         onCheckedChange = onSetAutoSync,
                                         tag = "switch_auto_sync"
                                     )
 
                                     SettingSwitchRow(
-                                        title = "Samodejna ponovna povezava",
-                                        subtitle = "Ob prekinitvi ali restartu ESP32 samodejno ponovno poveže BLE",
+                                        title = str.autoReconnectTitle,
+                                        subtitle = str.autoReconnectDesc,
                                         checked = s.autoReconnectEnabled,
                                         onCheckedChange = onSetAutoReconnect,
                                         tag = "switch_auto_reconnect"
                                     )
 
                                     SettingSwitchRow(
-                                        title = "Stalna storitev v ozadju",
-                                        subtitle = "Deluje ob zagonu telefona, zamenjavi aplikacij in zaklenjenem zaslonu",
+                                        title = str.bgServiceTitle,
+                                        subtitle = str.bgServiceDesc,
                                         checked = s.backgroundServiceEnabled,
                                         onCheckedChange = onSetBackgroundService,
                                         tag = "switch_bg_service"
@@ -174,29 +190,69 @@ fun SettingsScreen(
                             ) {
                                 Column(
                                     modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(str.viewLayoutTitle, style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        text = str.viewLayoutDesc,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    val currentLayout = DataViewLayout.fromCode(s.viewLayout)
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilterChip(
+                                            selected = currentLayout == DataViewLayout.PORTRAIT,
+                                            onClick = { onSetViewLayout("portrait", targetHost) },
+                                            label = { Text(str.layoutPortrait) },
+                                            modifier = Modifier.testTag("layout_chip_portrait")
+                                        )
+                                        FilterChip(
+                                            selected = currentLayout == DataViewLayout.LANDSCAPE,
+                                            onClick = { onSetViewLayout("landscape", targetHost) },
+                                            label = { Text(str.layoutLandscape) },
+                                            modifier = Modifier.testTag("layout_chip_landscape")
+                                        )
+                                        FilterChip(
+                                            selected = currentLayout == DataViewLayout.AUTO,
+                                            onClick = { onSetViewLayout("auto", targetHost) },
+                                            label = { Text(str.layoutAuto) },
+                                            modifier = Modifier.testTag("layout_chip_auto")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                shape = MaterialTheme.shapes.medium
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text("Vrste klicev za pošiljanje na ESP32", style = MaterialTheme.typography.titleMedium)
+                                    Text(str.directionsTitle, style = MaterialTheme.typography.titleMedium)
                                     Text(
-                                        text = "Izberite katere klice naj aplikacija posreduje v tabelo na ESP32-C3.",
+                                        text = str.directionsDesc,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
 
                                     DirectionCheckRow(
-                                        label = "Prejeti klici (Incoming)",
+                                        label = str.dirCheckIncoming,
                                         checked = s.syncIncoming,
                                         onCheckedChange = { onSetDirectionFilters(it, s.syncMissed, s.syncOutgoing) },
                                         tag = "cb_sync_incoming"
                                     )
                                     DirectionCheckRow(
-                                        label = "Zgrešeni klici (Missed)",
+                                        label = str.dirCheckMissed,
                                         checked = s.syncMissed,
                                         onCheckedChange = { onSetDirectionFilters(s.syncIncoming, it, s.syncOutgoing) },
                                         tag = "cb_sync_missed"
                                     )
                                     DirectionCheckRow(
-                                        label = "Narejeni klici (Outgoing)",
+                                        label = str.dirCheckOutgoing,
                                         checked = s.syncOutgoing,
                                         onCheckedChange = { onSetDirectionFilters(s.syncIncoming, s.syncMissed, it) },
                                         tag = "cb_sync_outgoing"
@@ -219,18 +275,18 @@ fun SettingsScreen(
                                     modifier = Modifier.padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Text("Samodejno opravljeno po trajanju klica", style = MaterialTheme.typography.titleMedium)
+                                    Text(str.autoDoneTitle, style = MaterialTheme.typography.titleMedium)
                                     Text(
-                                        text = "Vsak klic, ki traja dlje od nastavljenega praga (1 s do 5 min), se v tabeli na ESP32 samodejno označi kot opravljen.",
+                                        text = str.autoDoneDesc,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     SettingSwitchRow(
-                                        title = "Samodejno odkljukaj dolge klice",
+                                        title = str.autoDoneSwitch,
                                         subtitle = if (autoDoneEnabled) {
-                                            "Aktivno nad ${formatThresholdSec(autoDoneSec)}"
+                                            "${str.autoDoneThresholdPrefix} ${formatThresholdSec(autoDoneSec)}"
                                         } else {
-                                            "Izklopljeno"
+                                            str.disabledLabel
                                         },
                                         checked = autoDoneEnabled,
                                         onCheckedChange = { autoDoneEnabled = it },
@@ -243,7 +299,7 @@ fun SettingsScreen(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                text = "Prag trajanja: ${formatThresholdSec(autoDoneSec)}",
+                                                text = "${str.autoDoneThresholdPrefix} ${formatThresholdSec(autoDoneSec)}",
                                                 style = MaterialTheme.typography.bodyLarge,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = MaterialTheme.colorScheme.primary
@@ -277,14 +333,6 @@ fun SettingsScreen(
                                                 .fillMaxWidth()
                                                 .testTag("auto_done_slider")
                                         )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text("1 s", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Text("2 min (120 s)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Text("5 min (300 s)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
                                     }
                                     Button(
                                         onClick = { onSaveAutoDoneConfig(autoDoneEnabled, autoDoneSec, targetHost) },
@@ -294,7 +342,7 @@ fun SettingsScreen(
                                             .minimumInteractiveComponentSize()
                                             .testTag("save_auto_done_button")
                                     ) {
-                                        Text("Shrani prag (Telefon + ESP32)")
+                                        Text(str.saveAutoDoneBtn)
                                     }
                                 }
                             }
@@ -316,13 +364,13 @@ fun SettingsScreen(
                                             tint = if (state.permissions.callPhone && state.permissions.answerPhoneCalls) EmeraldSynced else MaterialTheme.colorScheme.primary
                                         )
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Klic in prekinitev s spletnega vmesnika", style = MaterialTheme.typography.titleMedium)
+                                        Text(str.webDialTitle, style = MaterialTheme.typography.titleMedium)
                                     }
                                     Text(
                                         text = if (state.permissions.callPhone && state.permissions.answerPhoneCalls) {
-                                            "Aktivno: Na spletnem vmesniku lahko s klikom začnete klic ('Pokliči') in ga po potrebi končate ('Prekini')."
+                                            str.webDialActiveDesc
                                         } else {
-                                            "Za samodejno klicanje in prekinitev klica s spletnega vmesnika odobrite dovoljenji za telefonske klice (CALL_PHONE / ANSWER_PHONE_CALLS)."
+                                            str.webDialMissingDesc
                                         },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -335,7 +383,7 @@ fun SettingsScreen(
                                                 .minimumInteractiveComponentSize()
                                                 .testTag("grant_call_phone_button")
                                         ) {
-                                            Text("Odobri dovoljenja za klic in prekinitev")
+                                            Text(str.grantCallHangupBtn)
                                         }
                                     }
                                     Button(
@@ -348,14 +396,14 @@ fun SettingsScreen(
                                     ) {
                                         Icon(Icons.Filled.Schedule, contentDescription = null)
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Sinhroniziraj uro ESP32 preko BLE")
+                                        Text(str.syncEspClockBtn)
                                     }
                                 }
                             }
                         }
                     }
 
-                    SettingsTab.SMS -> {
+                    1 -> { // SMS tab
                         item {
                             SmsForwardingCard(
                                 state = state,
@@ -366,7 +414,7 @@ fun SettingsScreen(
                         }
                     }
 
-                    SettingsTab.ESP_WIFI -> {
+                    2 -> { // ESP_WIFI tab
                         item {
                             EspLiveStatusCard(
                                 state = state,
@@ -391,7 +439,76 @@ fun SettingsScreen(
                         }
                     }
 
-                    SettingsTab.SYSTEM -> {
+                    3 -> { // SYSTEM tab
+                        item {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                shape = MaterialTheme.shapes.medium
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Language,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(str.languageCardTitle, style = MaterialTheme.typography.titleMedium)
+                                    }
+                                    Text(
+                                        text = str.languageCardDesc,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+
+                                    Text(
+                                        text = str.phoneLangLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        AppLanguage.entries.forEach { lang ->
+                                            FilterChip(
+                                                selected = s.appLanguage == lang.code,
+                                                onClick = { onSetAppLanguage(lang.code) },
+                                                label = { Text(lang.nativeName) },
+                                                modifier = Modifier.testTag("app_lang_${lang.code}")
+                                            )
+                                        }
+                                    }
+
+                                    Text(
+                                        text = str.espLangLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        AppLanguage.entries.forEach { lang ->
+                                            FilterChip(
+                                                selected = s.espLanguage == lang.code,
+                                                onClick = { onSetEspLanguage(lang.code, targetHost) },
+                                                label = { Text(lang.nativeName) },
+                                                modifier = Modifier.testTag("esp_lang_${lang.code}")
+                                            )
+                                        }
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = { onSetEspLanguage(s.appLanguage, targetHost) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("sync_both_lang_button")
+                                    ) {
+                                        Text(str.syncBothLangBtn)
+                                    }
+                                }
+                            }
+                        }
+
                         item {
                             EspResetTimersCard(
                                 state = state,
@@ -399,6 +516,7 @@ fun SettingsScreen(
                                 onFactoryReset = onFactoryReset
                             )
                         }
+
                         item {
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -411,16 +529,16 @@ fun SettingsScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Filled.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Pregled dovoljenj telefona", style = MaterialTheme.typography.titleMedium)
+                                        Text(str.permSummaryTitle, style = MaterialTheme.typography.titleMedium)
                                     }
                                     val p = state.permissions
-                                    PermSummaryLine("BLE povezava & iskanje", p.bleScan && p.bleConnect)
-                                    PermSummaryLine("Dnevnik & stanje klicev", p.callLog && p.phoneState)
-                                    PermSummaryLine("Telefonski imenik", p.contacts)
-                                    PermSummaryLine("Samodejni klic s spleta", p.callPhone)
-                                    PermSummaryLine("Prekinitev klica s spleta", p.answerPhoneCalls)
-                                    PermSummaryLine("Posredovanje SMS sporočil", p.smsGranted)
-                                    PermSummaryLine("Obvestila storitve v ozadju", p.notifications)
+                                    PermSummaryLine(str.permBle, p.bleScan && p.bleConnect, str)
+                                    PermSummaryLine(str.permCallLog, p.callLog && p.phoneState, str)
+                                    PermSummaryLine(str.permContacts, p.contacts, str)
+                                    PermSummaryLine(str.permCallPhone, p.callPhone, str)
+                                    PermSummaryLine(str.permAnswerCalls, p.answerPhoneCalls, str)
+                                    PermSummaryLine(str.permSms, p.smsGranted, str)
+                                    PermSummaryLine(str.permBgNotif, p.notifications, str)
                                     OutlinedButton(
                                         onClick = onRequestPermissions,
                                         modifier = Modifier
@@ -428,7 +546,7 @@ fun SettingsScreen(
                                             .minimumInteractiveComponentSize()
                                             .testTag("settings_grant_permissions_button")
                                     ) {
-                                        Text("Preveri / odobri dovoljenja")
+                                        Text(str.checkPermissionsBtn)
                                     }
                                 }
                             }
@@ -441,16 +559,27 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun PermSummaryLine(label: String, ok: Boolean) {
+private fun PermSummaryLine(label: String, ok: Boolean, str: com.example.ui.i18n.AppStrings) {
+    val statusDesc = if (ok) str.granted else str.missing
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text = label, style = MaterialTheme.typography.bodyMedium)
         Text(
-            text = if (ok) "Odobreno" else "Manjka",
-            style = MaterialTheme.typography.labelLarge,
-            color = if (ok) EmeraldSynced else AmberPending
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(12.dp))
+        Box(
+            modifier = Modifier
+                .size(12.dp)
+                .clip(CircleShape)
+                .background(if (ok) EmeraldSynced else CoralError)
+                .semantics { contentDescription = statusDesc }
         )
     }
 }

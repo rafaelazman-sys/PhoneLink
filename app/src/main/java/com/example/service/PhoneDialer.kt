@@ -141,11 +141,12 @@ object PhoneDialer {
     }
 
     private fun postDialNotification(context: Context, number: String, label: String) {
+        val str = KlicLinkContainer.currentStrings()
         val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 DIAL_CHANNEL_ID,
-                "Klic s spletnega vmesnika",
+                str.notifDialChannelName,
                 NotificationManager.IMPORTANCE_HIGH
             )
             mgr.createNotificationChannel(channel)
@@ -161,8 +162,8 @@ object PhoneDialer {
         )
         val notif = NotificationCompat.Builder(context, DIAL_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Klic s spletnega vmesnika ESP32")
-            .setContentText("Tapnite za klic: $label")
+            .setContentTitle(str.notifDialTitle)
+            .setContentText("${str.notifDialTapPrefix} $label")
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(pending)

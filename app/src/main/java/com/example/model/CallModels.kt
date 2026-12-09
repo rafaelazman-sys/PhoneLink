@@ -1,5 +1,6 @@
 package com.example.model
 
+import com.example.KlicLinkContainer
 import org.json.JSONObject
 import java.util.UUID
 
@@ -30,7 +31,7 @@ data class CallRecord(
         val obj = JSONObject()
         obj.put("id", id)
         obj.put("num", number)
-        obj.put("name", callerName.ifBlank { "Neznan" })
+        obj.put("name", callerName.ifBlank { KlicLinkContainer.currentStrings().unknownCaller })
         obj.put("type", direction.wireValue)
         obj.put("ts", timestampSec)
         obj.put("dur", durationSec)

@@ -1,5 +1,6 @@
 package com.example.ble
 
+import com.example.KlicLinkContainer
 import com.example.model.EspDeviceConfig
 import com.example.model.EspResetConfig
 import com.example.model.EspStatusInfo
@@ -66,7 +67,8 @@ object EspHttpClient {
             }.toString()
             val raw = requestText("${normalizeBaseUrl(host)}/api/wifi/save", method = "POST", jsonBody = body)
             val obj = runCatching { JSONObject(raw) }.getOrNull()
-            obj?.optString("msg", "WiFi shranjen na ESP32-C3.") ?: "WiFi shranjen na ESP32-C3."
+            val fallback = KlicLinkContainer.currentStrings().wifiSavedFallback
+            obj?.optString("msg", fallback)?.ifBlank { fallback } ?: fallback
         }
     }
 
@@ -221,13 +223,15 @@ object EspHttpClient {
 
     suspend fun saveUiPreferences(
         host: String,
-        lang: String,
-        layout: String
+        lang: String? = null,
+        layout: String? = null,
+        phoneLang: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val body = JSONObject().apply {
-                put("lang", lang.trim().lowercase())
-                put("layout", layout.trim().lowercase())
+                if (lang != null) put("lang", lang.trim().lowercase())
+                if (layout != null) put("layout", layout.trim().lowercase())
+                if (phoneLang != null) put("phoneLang", phoneLang.trim().lowercase())
             }.toString()
             requestText("${normalizeBaseUrl(host)}/api/settings", method = "POST", jsonBody = body)
             Unit

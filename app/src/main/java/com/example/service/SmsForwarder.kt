@@ -109,12 +109,13 @@ object SmsForwarder {
         includeSender: Boolean
     ): String {
         if (!includeSender) return body
+        val str = KlicLinkContainer.currentStrings()
         val fromLabel = if (!senderName.isNullOrBlank()) {
-            "$senderName (${sender.ifBlank { "Neznan" }})"
+            "$senderName (${sender.ifBlank { str.unknownCaller }})"
         } else {
-            sender.ifBlank { "Neznan" }
+            sender.ifBlank { str.unknownCaller }
         }
-        return "SMS od $fromLabel:\n$body"
+        return "${str.smsFromPrefix} $fromLabel:\n$body"
     }
 
     fun lookupContactName(context: Context, phoneNumber: String): String? {

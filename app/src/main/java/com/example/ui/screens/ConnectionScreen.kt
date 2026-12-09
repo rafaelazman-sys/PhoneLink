@@ -75,6 +75,8 @@ import com.example.model.BleDeviceItem
 import com.example.model.SyncStatus
 import com.example.ui.KlicLinkUiState
 import com.example.ui.components.EspLiveStatusCard
+import com.example.ui.i18n.AppStrings
+import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.AmberPending
 import com.example.ui.theme.CoralError
 import com.example.ui.theme.EmeraldSynced
@@ -94,6 +96,7 @@ fun ConnectionScreen(
     onBluetoothEnableReturn: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val str = LocalStrings.current
     val context = LocalContext.current
     var showAllBleDevices by remember { mutableStateOf(false) }
 
@@ -120,6 +123,7 @@ fun ConnectionScreen(
             item {
                 HeroTelemetryCard(
                     state = state,
+                    strings = str,
                     pendingCallsCount = pendingCallsCount,
                     onDisconnect = onDisconnect,
                     onOpenWebUi = { ip ->
@@ -131,10 +135,11 @@ fun ConnectionScreen(
                 )
             }
 
-            if (!state.permissions.allCoreGranted || !state.permissions.callPhone || !state.permissions.smsGranted) {
+            if (!state.permissions.allCoreGranted || !state.permissions.callPhone || !state.permissions.answerPhoneCalls || !state.permissions.smsGranted) {
                 item {
                     PermissionsCard(
                         state = state,
+                        strings = str,
                         onRequestPermissions = onRequestPermissions
                     )
                 }
@@ -161,12 +166,12 @@ fun ConnectionScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Warning,
-                                    contentDescription = "Bluetooth izklopljen",
+                                    contentDescription = str.btOffWarning,
                                     tint = MaterialTheme.colorScheme.onErrorContainer
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Text(
-                                    text = "Bluetooth je izklopljen. Vklopite ga za povezavo z ESP32-C3.",
+                                    text = str.btOffWarning,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onErrorContainer
                                 )
@@ -181,7 +186,7 @@ fun ConnectionScreen(
                                 },
                                 modifier = Modifier.testTag("enable_bluetooth_button")
                             ) {
-                                Text("Vklopi")
+                                Text(str.turnOn)
                             }
                         }
                     }
@@ -191,6 +196,7 @@ fun ConnectionScreen(
             item {
                 QuickActionsRow(
                     state = state,
+                    strings = str,
                     onStartScan = onStartScan,
                     onStopScan = onStopScan,
                     onSyncNow = onSyncNow,
@@ -220,19 +226,19 @@ fun ConnectionScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Najdene BLE naprave",
+                            text = str.foundBleDevices,
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = if (showAllBleDevices) "Prikazane vse bližnje BLE naprave"
-                            else "Prednostno KlicLink / ESP32-C3 naprave",
+                            text = if (showAllBleDevices) str.allNearbyBle
+                            else str.preferKlicLinkBle,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "Vse",
+                            text = str.allLabel,
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -252,6 +258,7 @@ fun ConnectionScreen(
                         isScanning = state.connectionState is BleConnectionState.Scanning,
                         lastKnownAddress = state.settings.lastDeviceAddress,
                         lastKnownName = state.settings.lastDeviceName,
+                        strings = str,
                         onQuickReconnect = { addr, name -> onConnect(addr, name) },
                         onStartScan = onStartScan
                     )
@@ -260,6 +267,7 @@ fun ConnectionScreen(
                 items(filteredDevices, key = { it.address }) { device ->
                     BleDeviceRow(
                         device = device,
+                        strings = str,
                         isConnected = (state.connectionState as? BleConnectionState.Connected)?.address == device.address,
                         isConnecting = (state.connectionState as? BleConnectionState.Connecting)?.address == device.address,
                         onConnect = { onConnect(device.address, device.name) },
@@ -274,6 +282,7 @@ fun ConnectionScreen(
 @Composable
 private fun HeroTelemetryCard(
     state: KlicLinkUiState,
+    strings: AppStrings,
     pendingCallsCount: Int,
     onDisconnect: () -> Unit,
     onOpenWebUi: (String) -> Unit
@@ -286,11 +295,11 @@ private fun HeroTelemetryCard(
         BleConnectionState.Disconnected -> AmberPending
     }
     val statusText = when (conn) {
-        is BleConnectionState.Connected -> "Povezano: ${conn.deviceName}"
-        is BleConnectionState.Scanning -> "Iskanje ESP32-C3..."
-        is BleConnectionState.Connecting -> "Povezovanje z ${conn.deviceName}..."
+        is BleConnectionState.Connected -> "${strings.connectedPrefix} ${conn.deviceName}"
+        is BleConnectionState.Scanning -> strings.scanningEsp
+        is BleConnectionState.Connecting -> "${strings.connectingPrefix} ${conn.deviceName}..."
         is BleConnectionState.Error -> conn.message
-        BleConnectionState.Disconnected -> "Ni povezave z ESP32-C3"
+        BleConnectionState.Disconnected -> strings.disconnectedEsp
     }
 
     Card(
@@ -301,7 +310,7 @@ private fun HeroTelemetryCard(
         Box(modifier = Modifier.fillMaxWidth()) {
             Image(
                 painter = painterResource(id = R.drawable.img_esp32_hero),
-                contentDescription = "Ilustracija ESP32-C3 BLE povezave",
+                contentDescription = null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(144.dp),
@@ -371,7 +380,7 @@ private fun HeroTelemetryCard(
                 }
 
                 Text(
-                    text = "BLE most za klice → ESP32-C3",
+                    text = strings.bleBridgeTitle,
                     style = MaterialTheme.typography.titleLarge,
                     color = Color.White
                 )
@@ -382,7 +391,7 @@ private fun HeroTelemetryCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${state.lastBleLog} • Čaka: $pendingCallsCount",
+                        text = "${state.lastBleLog} • ${strings.waitingShort}: $pendingCallsCount",
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color(0xFFB7C7DF),
                         modifier = Modifier.weight(1f),
@@ -398,7 +407,7 @@ private fun HeroTelemetryCard(
                         ) {
                             Icon(Icons.Filled.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Prekini")
+                            Text(strings.disconnect)
                         }
                     }
                 }
@@ -415,7 +424,7 @@ private fun HeroTelemetryCard(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Odpri WWW vmesnik (http://$ip)")
+                            Text("${strings.openWebUi} (http://$ip)")
                         }
                     }
                 }
@@ -427,6 +436,7 @@ private fun HeroTelemetryCard(
 @Composable
 private fun PermissionsCard(
     state: KlicLinkUiState,
+    strings: AppStrings,
     onRequestPermissions: () -> Unit
 ) {
     val p = state.permissions
@@ -442,26 +452,27 @@ private fun PermissionsCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Filled.Security,
-                    contentDescription = "Potrebna dovoljenja",
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.tertiary
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    text = "Potrebna dovoljenja za delovanje",
+                    text = strings.permissionsNeededTitle,
                     style = MaterialTheme.typography.titleMedium
                 )
             }
             Text(
-                text = "Za zaznavo klicev, imena klicatelja in BLE prenos na ESP32-C3 potrdite sistemska dovoljenja:",
+                text = strings.permissionsNeededDesc,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            PermissionBadgeRow("Bluetooth BLE (iskanje & povezava)", p.bleScan && p.bleConnect)
-            PermissionBadgeRow("Dnevnik klicev (prejeti, zgrešeni, narejeni)", p.callLog)
-            PermissionBadgeRow("Stanje telefona (zaznava konca klica)", p.phoneState)
-            PermissionBadgeRow("Imenik (ime klicatelja)", p.contacts)
-            PermissionBadgeRow("Klicanje s spletnega vmesnika (CALL_PHONE)", p.callPhone)
-            PermissionBadgeRow("Posredovanje SMS sporočil (RECEIVE/SEND_SMS)", p.smsGranted)
+            PermissionBadgeRow(strings.permBle, p.bleScan && p.bleConnect)
+            PermissionBadgeRow(strings.permCallLog, p.callLog)
+            PermissionBadgeRow(strings.permPhoneState, p.phoneState)
+            PermissionBadgeRow(strings.permContacts, p.contacts)
+            PermissionBadgeRow(strings.permCallPhone, p.callPhone)
+            PermissionBadgeRow(strings.permAnswerCalls, p.answerPhoneCalls)
+            PermissionBadgeRow(strings.permSms, p.smsGranted)
             Spacer(Modifier.height(4.dp))
             Button(
                 onClick = onRequestPermissions,
@@ -470,7 +481,7 @@ private fun PermissionsCard(
                     .minimumInteractiveComponentSize()
                     .testTag("grant_permissions_button")
             ) {
-                Text("Odobri dovoljenja")
+                Text(strings.grantPermissions)
             }
         }
     }
@@ -493,6 +504,7 @@ private fun PermissionBadgeRow(label: String, granted: Boolean) {
 @Composable
 private fun QuickActionsRow(
     state: KlicLinkUiState,
+    strings: AppStrings,
     onStartScan: () -> Unit,
     onStopScan: () -> Unit,
     onSyncNow: () -> Unit,
@@ -520,11 +532,11 @@ private fun QuickActionsRow(
                         color = MaterialTheme.colorScheme.onPrimary
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Ustavi")
+                    Text(strings.stopScan)
                 } else {
                     Icon(Icons.Filled.BluetoothSearching, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Skeniraj BLE")
+                    Text(strings.scanBle)
                 }
             }
 
@@ -542,7 +554,7 @@ private fun QuickActionsRow(
                     Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
                 Spacer(Modifier.width(8.dp))
-                Text("Sinhroniziraj")
+                Text(strings.syncNow)
             }
         }
 
@@ -556,7 +568,7 @@ private fun QuickActionsRow(
         ) {
             Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(17.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Pošlji testni paket na ESP32 (preverjanje tabele)")
+            Text(strings.sendTestPacket)
         }
     }
 }
@@ -564,6 +576,7 @@ private fun QuickActionsRow(
 @Composable
 private fun BleDeviceRow(
     device: BleDeviceItem,
+    strings: AppStrings,
     isConnected: Boolean,
     isConnecting: Boolean,
     onConnect: () -> Unit,
@@ -651,7 +664,7 @@ private fun BleDeviceRow(
                         .minimumInteractiveComponentSize()
                         .testTag("device_disconnect_${device.address}")
                 ) {
-                    Text("Prekini")
+                    Text(strings.disconnect)
                 }
             } else {
                 Button(
@@ -664,7 +677,7 @@ private fun BleDeviceRow(
                     if (isConnecting) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     } else {
-                        Text("Poveži")
+                        Text(strings.connect)
                     }
                 }
             }
@@ -677,6 +690,7 @@ private fun EmptyScannerCard(
     isScanning: Boolean,
     lastKnownAddress: String?,
     lastKnownName: String?,
+    strings: AppStrings,
     onQuickReconnect: (String, String) -> Unit,
     onStartScan: () -> Unit
 ) {
@@ -699,12 +713,11 @@ private fun EmptyScannerCard(
                 modifier = Modifier.size(36.dp)
             )
             Text(
-                text = if (isScanning) "Iščem naprave KlicLink-ESP32C3..."
-                else "Pritisnite 'Skeniraj BLE' za iskanje ESP32-C3",
+                text = if (isScanning) strings.searchingKlicLink else strings.pressScanToFind,
                 style = MaterialTheme.typography.titleMedium
             )
             Text(
-                text = "Prepričajte se, da je ESP32-C3 vklopljen in oddaja KlicLink BLE storitev.",
+                text = strings.ensureEspOn,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -713,11 +726,11 @@ private fun EmptyScannerCard(
                     onClick = { onQuickReconnect(lastKnownAddress, lastKnownName ?: "ESP32-C3") },
                     modifier = Modifier.testTag("quick_reconnect_button")
                 ) {
-                    Text("Ponovno poveži: ${lastKnownName ?: lastKnownAddress}")
+                    Text("${strings.reconnectPrefix} ${lastKnownName ?: lastKnownAddress}")
                 }
             } else if (!isScanning) {
                 Button(onClick = onStartScan) {
-                    Text("Začni iskanje")
+                    Text(strings.startScan)
                 }
             }
         }

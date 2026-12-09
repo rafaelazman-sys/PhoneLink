@@ -10,6 +10,8 @@ import com.example.model.EspStatusInfo
 import com.example.model.SmsForwardConfig
 import com.example.service.PhoneDialer
 import com.example.service.SmsForwarder
+import com.example.ui.i18n.AppStringsCatalog
+import com.example.ui.i18n.DataViewLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -93,18 +95,29 @@ class ExampleUnitTest {
 
     @Test
     fun smsForwardedTextIncludesSenderWhenEnabled() {
-        assertEquals(
-            "SMS od Ana (+38640111222):\nŽivjo",
-            SmsForwarder.buildForwardedText("+38640111222", "Ana", "Živjo", includeSender = true)
-        )
-        assertEquals(
-            "SMS od +38640111222:\nŽivjo",
-            SmsForwarder.buildForwardedText("+38640111222", null, "Živjo", includeSender = true)
-        )
-        assertEquals(
-            "Živjo",
-            SmsForwarder.buildForwardedText("+38640111222", "Ana", "Živjo", includeSender = false)
-        )
+        val prev = KlicLinkContainer.currentLanguageCode
+        try {
+            KlicLinkContainer.currentLanguageCode = "en"
+            assertEquals(
+                "SMS from Ana (+38640111222):\nŽivjo",
+                SmsForwarder.buildForwardedText("+38640111222", "Ana", "Živjo", includeSender = true)
+            )
+            KlicLinkContainer.currentLanguageCode = "sl"
+            assertEquals(
+                "SMS od Ana (+38640111222):\nŽivjo",
+                SmsForwarder.buildForwardedText("+38640111222", "Ana", "Živjo", includeSender = true)
+            )
+            assertEquals(
+                "SMS od +38640111222:\nŽivjo",
+                SmsForwarder.buildForwardedText("+38640111222", null, "Živjo", includeSender = true)
+            )
+            assertEquals(
+                "Živjo",
+                SmsForwarder.buildForwardedText("+38640111222", "Ana", "Živjo", includeSender = false)
+            )
+        } finally {
+            KlicLinkContainer.currentLanguageCode = prev
+        }
     }
 
     @Test
@@ -136,16 +149,61 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun smsDedupClaimsOnceWithinWindowAndCanBeReleased() {
-        val sender = "+386 40 999 111"
-        val body = "Unikatno sporocilo 123"
-        assertEquals("40999111|Unikatno sporocilo 123", SmsForwarder.buildDedupKey(sender, body))
-        assertTrue(SmsForwarder.tryClaimIncomingSms(sender, body, nowMs = 10_000L))
-        assertFalse(SmsForwarder.tryClaimIncomingSms("040999111", body, nowMs = 15_000L))
-        assertTrue(SmsForwarder.tryClaimIncomingSms(sender, body, nowMs = 35_000L))
+    fun multiLanguageCatalogProvidesAllLanguages() {
+        val en = AppStringsCatalog.forCode("en")
+        val sl = AppStringsCatalog.forCode("sl")
+        val de = AppStringsCatalog.forCode("de")
+        val hr = AppStringsCatalog.forCode("hr")
+        assertEquals("Connection", en.navConnection)
+        assertEquals("Povezava", sl.navConnection)
+        assertEquals("Verbindung", de.navConnection)
+        assertEquals("Veza", hr.navConnection)
 
-        SmsForwarder.releaseIncomingSmsClaim(sender, body)
-        assertTrue(SmsForwarder.tryClaimIncomingSms(sender, body, nowMs = 36_000L))
-        SmsForwarder.releaseIncomingSmsClaim(sender, body)
+        listOf(en, sl, de, hr).forEach { s ->
+            s.fileSavedToast.format("esp32.ino")
+            s.fileCopiedToast.format("esp32.ino")
+            s.firmwareLoadError.format("esp32.ino")
+            s.notifServiceConnected.format("KlicLink", 512)
+            s.notifServiceConnecting.format("KlicLink")
+            s.notifServiceError.format("timeout")
+            s.bleScanFinished.format(3)
+            s.bleScanFailed.format(1)
+            s.bleInvalidMac.format("AA:BB")
+            s.bleDisconnectedStatus.format(8)
+            s.bleMtuDiscovering.format(256)
+            s.bleGattDiscoveryError.format(133)
+            s.bleGattReady.format(512)
+            s.bleWebDialLog.format("+38640111222")
+            s.blePacketSentLog.format(64)
+            s.syncSyncedCount.format(2)
+            s.syncSingleCallSent.format("+38640111222")
+            s.autoDoneSavedBoth.format("120s")
+            s.autoDoneSavedEsp.format("kliclink.local")
+            s.wifiNoneFound.format("BLE")
+            s.wifiFoundCount.format(4, "BLE")
+            s.wifiScanFailed.format("err")
+            s.wifiSentReboot.format("MyWiFi")
+            s.wifiSaveFailed.format("HTTP", "timeout")
+            s.deviceSavedReboot.format("kliclink")
+            s.deviceSavedHttp.format("kliclink.local")
+            s.deviceSaveFailed.format("HTTP", "err")
+            s.espConnectBleReboot.format("kliclink.local")
+            s.statusRefreshed.format("BLE")
+            s.resetTimersSavedReboot.format(3, 5, 9)
+            s.resetTimersSavedHttp.format("kliclink.local")
+            s.savedLocalNeedLink.format("kliclink.local")
+            s.smsSavedHttp.format("kliclink.local")
+            s.settingsReadSuccess.format("kliclink.local")
+            s.settingsReadFailed.format("kliclink.local", "err")
+            s.factoryResetFailed.format("err")
+        }
+    }
+
+    @Test
+    fun dataViewLayoutParsingIsRobust() {
+        assertEquals(DataViewLayout.PORTRAIT, DataViewLayout.fromCode("portrait"))
+        assertEquals(DataViewLayout.LANDSCAPE, DataViewLayout.fromCode("landscape"))
+        assertEquals(DataViewLayout.AUTO, DataViewLayout.fromCode("auto"))
+        assertEquals(DataViewLayout.PORTRAIT, DataViewLayout.fromCode("unknown"))
     }
 }

@@ -10,6 +10,7 @@ import android.os.Looper
 import android.provider.CallLog
 import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
+import com.example.KlicLinkContainer
 import com.example.model.CallDirection
 import com.example.model.CallRecord
 import com.example.model.SyncStatus
@@ -60,9 +61,11 @@ class CallLogRepository(private val context: Context) {
                 val dateCol = cursor.getColumnIndexOrThrow(CallLog.Calls.DATE)
                 val durCol = cursor.getColumnIndexOrThrow(CallLog.Calls.DURATION)
 
+                val str = KlicLinkContainer.currentStrings()
                 while (cursor.moveToNext() && result.size < limit) {
                     val rawId = cursor.getString(idCol) ?: continue
-                    val number = cursor.getString(numCol)?.takeIf { it.isNotBlank() } ?: "Skrita številka"
+                    val rawNumber = cursor.getString(numCol)?.takeIf { it.isNotBlank() }
+                    val number = rawNumber ?: str.hiddenNumber
                     val cachedName = cursor.getString(nameCol)?.takeIf { it.isNotBlank() }
                     val rawType = cursor.getInt(typeCol)
                     val dateMs = cursor.getLong(dateCol)
@@ -76,7 +79,9 @@ class CallLogRepository(private val context: Context) {
                         else -> continue
                     }
 
-                    val resolvedName = cachedName ?: lookupContactName(number) ?: "Neznan"
+                    val resolvedName = cachedName
+                        ?: rawNumber?.let { lookupContactName(it) }
+                        ?: str.unknownCaller
                     val tsSec = dateMs / 1000L
                     val recordId = "${tsSec}_$rawId"
 
@@ -101,7 +106,7 @@ class CallLogRepository(private val context: Context) {
     }
 
     private fun lookupContactName(phoneNumber: String): String? {
-        if (!hasContactsPermission() || phoneNumber.isBlank() || phoneNumber == "Skrita številka") {
+        if (!hasContactsPermission() || phoneNumber.isBlank()) {
             return null
         }
         return try {

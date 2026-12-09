@@ -46,6 +46,9 @@ int    cfgFontScale    = 100;                         // Globalna velikost pisav
 String cfgCsvDelim     = ";";
 int    cfgRefreshMs    = 2000;
 String cfgOledMode     = "72x40";                     // "72x40" | "128x64" | "off"
+String cfgLang         = "en";                        // "en" | "sl" | "de" | "hr"
+String cfgPhoneLang    = "en";                        // "en" | "sl" | "de" | "hr"
+String cfgLayout       = "portrait";                  // "portrait" | "landscape" | "auto"
 int    cfgOledSda      = 5;                           // C3 0.42" OLED (pogosto 5/6 ali 8/9)
 int    cfgOledScl      = 6;
 int    cfgOledAddr     = 0x3C;
@@ -86,11 +89,12 @@ DNSServer dnsServer;
 bool apMode = false;
 bool bleClientConnected = false;
 bool hasClientConnected = false;
+bool g_callActive = false;
 bool oledReady = false;
 bool wireStarted = false;
 String lastCallerBanner = "";
-String statusHeadline = "Pripravljen";
-String statusDetail = "Cakam povezavo";
+String statusHeadline = "Ready";
+String statusDetail = "Waiting conn";
 unsigned long statusEventMs = 0;
 unsigned long lastWebActivityMs = 0;
 unsigned long lastOledRefreshMs = 0;
@@ -266,7 +270,7 @@ void initOled() {
   oledReady = true;
   oledClear();
   oledDrawTextLine(0, 0, "KlicLink C3");
-  oledDrawTextLine(1, 0, "WiFi zagon...");
+  oledDrawTextLine(1, 0, "WiFi...");
   oledFlush();
 }
 
@@ -309,13 +313,15 @@ String currentTimeShort() {
   return String(buf);
 }
 
+String getOledText(const String& key);
+
 String currentDstLabel() {
   time_t now = time(nullptr);
-  if (now < 1700000000) return "Cakam cas";
+  if (now < 1700000000) return getOledText("wait_time");
   applyTimezone();
   struct tm tmInfo;
   localtime_r(&now, &tmInfo);
-  return (tmInfo.tm_isdst > 0) ? "Letni cas (DST)" : "Zimski cas";
+  return (tmInfo.tm_isdst > 0) ? getOledText("dst") : getOledText("std");
 }
 
 String currentDateStr() {
@@ -326,7 +332,7 @@ String currentDateStr() {
 
 String currentDateTimeStr() {
   time_t now = time(nullptr);
-  if (now < 1700000000) return "neznan cas";
+  if (now < 1700000000) return getOledText("unknown_time");
   return formatEpochDateTime((long long)now);
 }
 
@@ -414,6 +420,9 @@ void saveConfig() {
   j += "\"csvDelim\":\"" + jsonEscape(cfgCsvDelim) + "\",";
   j += "\"refreshMs\":" + String(cfgRefreshMs) + ",";
   j += "\"oledMode\":\"" + jsonEscape(cfgOledMode) + "\",";
+  j += "\"lang\":\"" + jsonEscape(cfgLang) + "\",";
+  j += "\"phoneLang\":\"" + jsonEscape(cfgPhoneLang) + "\",";
+  j += "\"layout\":\"" + jsonEscape(cfgLayout) + "\",";
   j += "\"oledSda\":" + String(cfgOledSda) + ",";
   j += "\"oledScl\":" + String(cfgOledScl) + ",";
   j += "\"resetPin\":" + String(cfgResetPin) + ",";
@@ -452,6 +461,9 @@ void loadConfig() {
   int r = (int)extractJsonLong(raw, "refreshMs", 2000);
   if (r >= 500 && r <= 30000) cfgRefreshMs = r;
   s = extractJsonStr(raw, "oledMode"); if (s.length()) cfgOledMode = s;
+  s = extractJsonStr(raw, "lang"); if (s == "en" || s == "sl" || s == "de" || s == "hr") cfgLang = s;
+  s = extractJsonStr(raw, "phoneLang"); if (s == "en" || s == "sl" || s == "de" || s == "hr") cfgPhoneLang = s;
+  s = extractJsonStr(raw, "layout"); if (s == "portrait" || s == "landscape" || s == "auto") cfgLayout = s;
   cfgOledSda = (int)extractJsonLong(raw, "oledSda", 5);
   cfgOledScl = (int)extractJsonLong(raw, "oledScl", 6);
   int rp = (int)extractJsonLong(raw, "resetPin", 9);
@@ -468,6 +480,288 @@ void loadConfig() {
   if (raw.indexOf("\"smsIncludeSender\"") >= 0) cfgSmsIncludeSender = extractJsonBool(raw, "smsIncludeSender", true);
   if (raw.indexOf("\"smsFilter\"") >= 0) cfgSmsFilter = extractJsonStr(raw, "smsFilter");
   applyTimezone();
+}
+
+String getOledText(const String& key) {
+  if (cfgLang == "sl") {
+    if (key == "ready") return "Pripravljen";
+    if (key == "waiting_conn") return "Cakam povezavo";
+    if (key == "ble_wait") return "BLE: Cakam";
+    if (key == "ble_conn") return "BLE povezan";
+    if (key == "ble_disc") return "BLE prekinjen";
+    if (key == "wait_phone") return "Cakam telefon";
+    if (key == "connect_hdr") return "POVEZI SE:";
+    if (key == "first_wait") return "Prvi zaslon - cakam";
+    if (key == "set_in_app") return "Nastavi v app";
+    if (key == "wait_time") return "Cakam cas";
+    if (key == "unknown_time") return "neznan cas";
+    if (key == "time_ok") return "Ura OK";
+    if (key == "new_call") return "NOV KLIC";
+    if (key == "dst") return "Letni cas (DST)";
+    if (key == "std") return "Zimski cas";
+    if (key == "calls") return "Klici";
+    if (key == "last") return "Zadnji: ";
+    if (key == "setup_ap") return "AP:Setup";
+    if (key == "ap_ready") return "AP Setup pripr.";
+    if (key == "wifi_not_set") return "WiFi:ni nast";
+    if (key == "wifi_no_conn") return "WiFi ni pov.";
+    if (key == "wifi_scan") return "WiFi SKEN";
+    if (key == "wifi_scanning") return "Iscem omr...";
+    if (key == "wifi_saved") return "WIFI SHRANJEN";
+    if (key == "time_lbl") return "Ura: ";
+    if (key == "call_active") return "KLIC AKTIVEN";
+    if (key == "hangup") return "PREKINI";
+    if (key == "call_ended") return "Klic koncan";
+    if (key == "www_conn") return "WWW povezan";
+    if (key == "settings_ok") return "NAST. OK";
+    if (key == "backup_ok") return "BACKUP OK";
+    if (key == "reset_cfg") return "RESET NAST.";
+    if (key == "sms_cfg") return "SMS NAST.";
+    if (key == "dev_cfg") return "NAPRAVA NAST.";
+    if (key == "rebooting") return "PONOVNI ZAGON";
+    if (key == "updated") return "Posodobljeno";
+    if (key == "enabled") return "Vklopljeno";
+    if (key == "disabled") return "Izklopljeno";
+    if (key == "sms_sent") return "SMS poslan";
+    if (key == "sms_err") return "SMS napaka";
+    if (key == "nets_suffix") return " omrezij";
+  } else if (cfgLang == "de") {
+    if (key == "ready") return "Bereit";
+    if (key == "waiting_conn") return "Warte auf Verb.";
+    if (key == "ble_wait") return "BLE: Warte";
+    if (key == "ble_conn") return "BLE verbund.";
+    if (key == "ble_disc") return "BLE getrennt";
+    if (key == "wait_phone") return "Warte Handy";
+    if (key == "connect_hdr") return "VERBINDEN:";
+    if (key == "first_wait") return "Warte auf App";
+    if (key == "set_in_app") return "In App einst.";
+    if (key == "wait_time") return "Warte Zeit";
+    if (key == "unknown_time") return "unbek. Zeit";
+    if (key == "time_ok") return "Uhr OK";
+    if (key == "new_call") return "NEUER ANRUF";
+    if (key == "dst") return "Sommerzeit";
+    if (key == "std") return "Winterzeit";
+    if (key == "calls") return "Anrufe";
+    if (key == "last") return "Letzt: ";
+    if (key == "setup_ap") return "AP:Setup";
+    if (key == "ap_ready") return "AP Setup bereit";
+    if (key == "wifi_not_set") return "WLAN:n.konf.";
+    if (key == "wifi_no_conn") return "WLAN n.verb.";
+    if (key == "wifi_scan") return "WLAN SCAN";
+    if (key == "wifi_scanning") return "Suche Netze...";
+    if (key == "wifi_saved") return "WLAN GESPEICH.";
+    if (key == "time_lbl") return "Zeit: ";
+    if (key == "call_active") return "ANRUF AKTIV";
+    if (key == "hangup") return "AUFLEGEN";
+    if (key == "call_ended") return "Anruf beendet";
+    if (key == "www_conn") return "WWW verb.";
+    if (key == "settings_ok") return "EINST. OK";
+    if (key == "backup_ok") return "BACKUP OK";
+    if (key == "reset_cfg") return "RESET TIMER";
+    if (key == "sms_cfg") return "SMS EINST.";
+    if (key == "dev_cfg") return "GERAET EINST.";
+    if (key == "rebooting") return "NEUSTART";
+    if (key == "updated") return "Aktualisiert";
+    if (key == "enabled") return "Aktiviert";
+    if (key == "disabled") return "Deaktiviert";
+    if (key == "sms_sent") return "SMS gesend.";
+    if (key == "sms_err") return "SMS Fehler";
+    if (key == "nets_suffix") return " Netze";
+  } else if (cfgLang == "hr") {
+    if (key == "ready") return "Spremno";
+    if (key == "waiting_conn") return "Cekam vezu";
+    if (key == "ble_wait") return "BLE: Cekam";
+    if (key == "ble_conn") return "BLE spojen";
+    if (key == "ble_disc") return "BLE prekinut";
+    if (key == "wait_phone") return "Cekam mobitel";
+    if (key == "connect_hdr") return "POVEZI SE:";
+    if (key == "first_wait") return "Cekam povez.";
+    if (key == "set_in_app") return "Postavi u app";
+    if (key == "wait_time") return "Cekam sat";
+    if (key == "unknown_time") return "nepoznato vr.";
+    if (key == "time_ok") return "Sat OK";
+    if (key == "new_call") return "NOVI POZIV";
+    if (key == "dst") return "Ljetno vr.";
+    if (key == "std") return "Zimsko vr.";
+    if (key == "calls") return "Pozivi";
+    if (key == "last") return "Zadnji: ";
+    if (key == "setup_ap") return "AP:Setup";
+    if (key == "ap_ready") return "AP Setup spr.";
+    if (key == "wifi_not_set") return "WiFi:nije p.";
+    if (key == "wifi_no_conn") return "WiFi nije sp.";
+    if (key == "wifi_scan") return "WiFi SKEN";
+    if (key == "wifi_scanning") return "Trazim mreze...";
+    if (key == "wifi_saved") return "WIFI SPREMLJEN";
+    if (key == "time_lbl") return "Sat: ";
+    if (key == "call_active") return "POZIV AKTIVAN";
+    if (key == "hangup") return "PREKINI";
+    if (key == "call_ended") return "Poziv zavrsen";
+    if (key == "www_conn") return "WWW spojen";
+    if (key == "settings_ok") return "POST. OK";
+    if (key == "backup_ok") return "BACKUP OK";
+    if (key == "reset_cfg") return "RESET TAJM.";
+    if (key == "sms_cfg") return "SMS POST.";
+    if (key == "dev_cfg") return "UREDJAJ POST.";
+    if (key == "rebooting") return "RESTART";
+    if (key == "updated") return "Azurirano";
+    if (key == "enabled") return "Ukljuceno";
+    if (key == "disabled") return "Iskljuceno";
+    if (key == "sms_sent") return "SMS poslan";
+    if (key == "sms_err") return "SMS greska";
+    if (key == "nets_suffix") return " mreza";
+  } else { // EN
+    if (key == "ready") return "Ready";
+    if (key == "waiting_conn") return "Waiting conn";
+    if (key == "ble_wait") return "BLE: Wait";
+    if (key == "ble_conn") return "BLE linked";
+    if (key == "ble_disc") return "BLE closed";
+    if (key == "wait_phone") return "Wait phone";
+    if (key == "connect_hdr") return "CONNECT:";
+    if (key == "first_wait") return "Waiting for app";
+    if (key == "set_in_app") return "Set in app";
+    if (key == "wait_time") return "Waiting time";
+    if (key == "unknown_time") return "unknown time";
+    if (key == "time_ok") return "Clock OK";
+    if (key == "new_call") return "NEW CALL";
+    if (key == "dst") return "Summer time";
+    if (key == "std") return "Winter time";
+    if (key == "calls") return "Calls";
+    if (key == "last") return "Last: ";
+    if (key == "setup_ap") return "AP:Setup";
+    if (key == "ap_ready") return "AP Setup ready";
+    if (key == "wifi_not_set") return "WiFi:not set";
+    if (key == "wifi_no_conn") return "WiFi offline";
+    if (key == "wifi_scan") return "WiFi SCAN";
+    if (key == "wifi_scanning") return "Scanning...";
+    if (key == "wifi_saved") return "WIFI SAVED";
+    if (key == "time_lbl") return "Time: ";
+    if (key == "call_active") return "CALL ACTIVE";
+    if (key == "hangup") return "HANG UP";
+    if (key == "call_ended") return "Call ended";
+    if (key == "www_conn") return "WWW linked";
+    if (key == "settings_ok") return "SETTINGS OK";
+    if (key == "backup_ok") return "BACKUP OK";
+    if (key == "reset_cfg") return "RESET TIMERS";
+    if (key == "sms_cfg") return "SMS CONFIG";
+    if (key == "dev_cfg") return "DEVICE CFG";
+    if (key == "rebooting") return "REBOOTING";
+    if (key == "updated") return "Updated";
+    if (key == "enabled") return "Enabled";
+    if (key == "disabled") return "Disabled";
+    if (key == "sms_sent") return "SMS sent";
+    if (key == "sms_err") return "SMS failed";
+    if (key == "nets_suffix") return " nets";
+  }
+  return key;
+}
+
+String getEspText(const String& key) {
+  if (cfgLang == "sl") {
+    if (key == "unknown_caller") return "Neznan";
+    if (key == "auto_prefix") return "Samod.";
+    if (key == "csv_header") return "ID;Cas;Stevilka;Ime;Vrsta;Trajanje(s);Poklicano;Cas povratnega";
+    if (key == "type_missed") return "Zgresen";
+    if (key == "type_outgoing") return "Narejen";
+    if (key == "type_incoming") return "Prejet";
+    if (key == "yes") return "DA";
+    if (key == "no") return "NE";
+    if (key == "missing_ssid") return "Manjka SSID.";
+    if (key == "ssid_empty") return "SSID ne sme biti prazen.";
+    if (key == "wifi_saved_reboot") return "WiFi shranjen! Ponovni zagon ESP32...";
+    if (key == "missing_num") return "Manjka telefonska številka.";
+    if (key == "no_ble") return "Telefon ni povezan preko BLE z ESP32-C3!";
+    if (key == "dial_sent_prefix") return "Klic poslan na telefon: ";
+    if (key == "hangup_sent") return "Ukaz za prekinitev klica poslan na telefon.";
+    if (key == "sms_test_missing_num") return "Vnesite ciljno številko za testni SMS!";
+    if (key == "sms_test_sent_prefix") return "Testni SMS poslan telefonu za ";
+    if (key == "timers_saved_reboot") return "Časovniki shranjeni! Ponovni zagon ESP32...";
+    if (key == "sms_saved_reboot") return "SMS nastavitve shranjene! Ponovni zagon ESP32...";
+    if (key == "sms_synced") return "SMS nastavitve usklajene na ESP32.";
+    if (key == "autodone_saved_prefix") return "Samod. opravljeno nad ";
+    if (key == "autodone_saved_suffix") return "s shranjeno.";
+    if (key == "device_saved_reboot") return "Nastavitve naprave shranjene! Ponovni zagon ESP32...";
+    if (key == "reboot_ack") return "Ponovni zagon ESP32-C3...";
+    if (key == "factory_reset_ack") return "Ponastavljam ESP32 in čistim spomin...";
+  } else if (cfgLang == "de") {
+    if (key == "unknown_caller") return "Unbekannt";
+    if (key == "auto_prefix") return "Auto";
+    if (key == "csv_header") return "ID;Zeit;Nummer;Name;Typ;Dauer(s);Erledigt;Erledigt am";
+    if (key == "type_missed") return "Verpasst";
+    if (key == "type_outgoing") return "Ausgehend";
+    if (key == "type_incoming") return "Eingehend";
+    if (key == "yes") return "JA";
+    if (key == "no") return "NEIN";
+    if (key == "missing_ssid") return "SSID fehlt.";
+    if (key == "ssid_empty") return "SSID darf nicht leer sein.";
+    if (key == "wifi_saved_reboot") return "WLAN gespeichert! ESP32 startet neu...";
+    if (key == "missing_num") return "Telefonnummer fehlt.";
+    if (key == "no_ble") return "Telefon nicht per BLE mit ESP32-C3 verbunden!";
+    if (key == "dial_sent_prefix") return "Anruf ans Telefon gesendet: ";
+    if (key == "hangup_sent") return "Auflege-Befehl ans Telefon gesendet.";
+    if (key == "sms_test_missing_num") return "Zielnummer für Test-SMS eingeben!";
+    if (key == "sms_test_sent_prefix") return "Test-SMS ans Telefon gesendet für ";
+    if (key == "timers_saved_reboot") return "Timer gespeichert! ESP32 startet neu...";
+    if (key == "sms_saved_reboot") return "SMS-Einstellungen gespeichert! ESP32 startet neu...";
+    if (key == "sms_synced") return "SMS-Einstellungen auf ESP32 synchronisiert.";
+    if (key == "autodone_saved_prefix") return "Auto-Erledigt über ";
+    if (key == "autodone_saved_suffix") return "s gespeichert.";
+    if (key == "device_saved_reboot") return "Geräteeinstellungen gespeichert! ESP32 startet neu...";
+    if (key == "reboot_ack") return "ESP32-C3 startet neu...";
+    if (key == "factory_reset_ack") return "ESP32 wird zurückgesetzt und Speicher gelöscht...";
+  } else if (cfgLang == "hr") {
+    if (key == "unknown_caller") return "Nepoznat";
+    if (key == "auto_prefix") return "Autom.";
+    if (key == "csv_header") return "ID;Vrijeme;Broj;Ime;Vrsta;Trajanje(s);Nazvano;Nazvano u";
+    if (key == "type_missed") return "Propusten";
+    if (key == "type_outgoing") return "Odlazni";
+    if (key == "type_incoming") return "Dolazni";
+    if (key == "yes") return "DA";
+    if (key == "no") return "NE";
+    if (key == "missing_ssid") return "Nedostaje SSID.";
+    if (key == "ssid_empty") return "SSID ne smije biti prazan.";
+    if (key == "wifi_saved_reboot") return "WiFi spremljen! Ponovno pokretanje ESP32...";
+    if (key == "missing_num") return "Nedostaje telefonski broj.";
+    if (key == "no_ble") return "Telefon nije povezan putem BLE-a s ESP32-C3!";
+    if (key == "dial_sent_prefix") return "Poziv poslan na telefon: ";
+    if (key == "hangup_sent") return "Naredba za prekid poziva poslana na telefon.";
+    if (key == "sms_test_missing_num") return "Unesite ciljni broj za testni SMS!";
+    if (key == "sms_test_sent_prefix") return "Testni SMS poslan telefonu za ";
+    if (key == "timers_saved_reboot") return "Tajmeri spremljeni! Ponovno pokretanje ESP32...";
+    if (key == "sms_saved_reboot") return "SMS postavke spremljene! Ponovno pokretanje ESP32...";
+    if (key == "sms_synced") return "SMS postavke sinkronizirane na ESP32.";
+    if (key == "autodone_saved_prefix") return "Auto-završeno iznad ";
+    if (key == "autodone_saved_suffix") return "s spremljeno.";
+    if (key == "device_saved_reboot") return "Postavke uređaja spremljene! Ponovno pokretanje ESP32...";
+    if (key == "reboot_ack") return "Ponovno pokretanje ESP32-C3...";
+    if (key == "factory_reset_ack") return "Resetiram ESP32 i čistim memoriju...";
+  } else { // EN
+    if (key == "unknown_caller") return "Unknown";
+    if (key == "auto_prefix") return "Auto";
+    if (key == "csv_header") return "ID;Time;Number;Name;Type;Duration(s);Done;Done At";
+    if (key == "type_missed") return "Missed";
+    if (key == "type_outgoing") return "Outgoing";
+    if (key == "type_incoming") return "Incoming";
+    if (key == "yes") return "YES";
+    if (key == "no") return "NO";
+    if (key == "missing_ssid") return "Missing SSID.";
+    if (key == "ssid_empty") return "SSID must not be empty.";
+    if (key == "wifi_saved_reboot") return "WiFi saved! Rebooting ESP32...";
+    if (key == "missing_num") return "Phone number is missing.";
+    if (key == "no_ble") return "Phone is not connected to ESP32-C3 via BLE!";
+    if (key == "dial_sent_prefix") return "Dial request sent to phone: ";
+    if (key == "hangup_sent") return "Hang-up command sent to phone.";
+    if (key == "sms_test_missing_num") return "Enter target phone number for test SMS!";
+    if (key == "sms_test_sent_prefix") return "Test SMS sent to phone for ";
+    if (key == "timers_saved_reboot") return "Timers saved! Rebooting ESP32...";
+    if (key == "sms_saved_reboot") return "SMS settings saved! Rebooting ESP32...";
+    if (key == "sms_synced") return "SMS settings synced on ESP32.";
+    if (key == "autodone_saved_prefix") return "Auto-done threshold ";
+    if (key == "autodone_saved_suffix") return "s saved.";
+    if (key == "device_saved_reboot") return "Device settings saved! Rebooting ESP32...";
+    if (key == "reboot_ack") return "Rebooting ESP32-C3...";
+    if (key == "factory_reset_ack") return "Resetting ESP32 and wiping memory...";
+  }
+  return key;
 }
 
 // ---------------- Ponastavitev nastavitev in ciscenje pomnilnika ob zagonu ----------------
@@ -493,11 +787,17 @@ String buildBar(int pct, int width) {
 }
 
 void performFactoryResetAndRestart() {
-  Serial.println("[RESET] Ponastavljam nastavitve in cistim SPIFFS pomnilnik...");
+  Serial.println("[RESET] Factory reset & wiping SPIFFS...");
   if (cfgOledMode == "72x40") {
-    showResetOledLines("BRISEM...", "Cistim", "SPIFFS in", "WiFi", "nastavitve");
+    if (cfgLang == "sl") showResetOledLines("BRISEM...", "Cistim", "SPIFFS in", "WiFi", "nastavitve");
+    else if (cfgLang == "de") showResetOledLines("LOESCHE...", "Leere", "SPIFFS &", "WLAN", "Daten");
+    else if (cfgLang == "hr") showResetOledLines("BRISEM...", "Cistim", "SPIFFS i", "WiFi", "postavke");
+    else showResetOledLines("WIPING...", "Clearing", "SPIFFS &", "WiFi", "settings");
   } else {
-    showResetOledLines("PONASTAVITEV", "Cistim nastavitve", "in ves pomnilnik", "SPIFFS / WiFi NVS", "Prosim pocakajte...");
+    if (cfgLang == "sl") showResetOledLines("PONASTAVITEV", "Cistim nastavitve", "in ves pomnilnik", "SPIFFS / WiFi NVS", "Prosim pocakajte...");
+    else if (cfgLang == "de") showResetOledLines("ZURUECKSETZEN", "Loesche Daten", "und Speicher", "SPIFFS / WLAN NVS", "Bitte warten...");
+    else if (cfgLang == "hr") showResetOledLines("RESETIRANJE", "Brisem postavke", "i memoriju", "SPIFFS / WiFi NVS", "Molim cekajte...");
+    else showResetOledLines("FACTORY RESET", "Clearing settings", "and all memory", "SPIFFS / WiFi NVS", "Please wait...");
   }
   delay(200);
   WiFi.mode(WIFI_STA);
@@ -505,9 +805,15 @@ void performFactoryResetAndRestart() {
   SPIFFS.format();
   delay(250);
   if (cfgOledMode == "72x40") {
-    showResetOledLines("KONCANO!", "Ponovni", "zagon...", "", "");
+    if (cfgLang == "sl") showResetOledLines("KONCANO!", "Ponovni", "zagon...", "", "");
+    else if (cfgLang == "de") showResetOledLines("FERTIG!", "Neustart", "...", "", "");
+    else if (cfgLang == "hr") showResetOledLines("GOTOVO!", "Ponovno", "pokr...", "", "");
+    else showResetOledLines("DONE!", "Rebooting", "...", "", "");
   } else {
-    showResetOledLines("PONASTAVLJENO!", "Pomnilnik ociscen.", "Ponovni zagon...", "", "");
+    if (cfgLang == "sl") showResetOledLines("PONASTAVLJENO!", "Pomnilnik ociscen.", "Ponovni zagon...", "", "");
+    else if (cfgLang == "de") showResetOledLines("ZURUECKGESETZT!", "Speicher geleert.", "Neustart...", "", "");
+    else if (cfgLang == "hr") showResetOledLines("RESETIRANO!", "Memorija ociscena.", "Ponovno pokr...", "", "");
+    else showResetOledLines("RESET COMPLETE!", "Memory wiped.", "Rebooting...", "", "");
   }
   delay(1500);
   ESP.restart();
@@ -516,7 +822,7 @@ void performFactoryResetAndRestart() {
 void checkBootFactoryReset() {
   if (cfgResetPromptSec <= 0 || cfgResetHoldSec <= 0) return;
   pinMode(cfgResetPin, INPUT_PULLUP);
-  Serial.printf("[RESET] Cakam %ds na gumb GPIO%d...\n", cfgResetPromptSec, cfgResetPin);
+  Serial.printf("[RESET] Waiting %ds for GPIO%d...\n", cfgResetPromptSec, cfgResetPin);
 
   unsigned long waitMs = (unsigned long)cfgResetPromptSec * 1000UL;
   unsigned long waitStart = millis();
@@ -529,9 +835,15 @@ void checkBootFactoryReset() {
     if (rem != lastRem) {
       lastRem = rem;
       if (cfgOledMode == "72x40") {
-        showResetOledLines("RESET?", "Pritisni", "GPIO" + String(cfgResetPin), "Cakam: " + String(rem) + "s", "(drzi gumb)");
+        if (cfgLang == "sl") showResetOledLines("RESET?", "Pritisni", "GPIO" + String(cfgResetPin), "Cakam: " + String(rem) + "s", "(drzi gumb)");
+        else if (cfgLang == "de") showResetOledLines("RESET?", "Druecke", "GPIO" + String(cfgResetPin), "Warte: " + String(rem) + "s", "(halten)");
+        else if (cfgLang == "hr") showResetOledLines("RESET?", "Pritisni", "GPIO" + String(cfgResetPin), "Cekam: " + String(rem) + "s", "(drzi tipku)");
+        else showResetOledLines("RESET?", "Press", "GPIO" + String(cfgResetPin), "Wait: " + String(rem) + "s", "(hold btn)");
       } else {
-        showResetOledLines("KlicLink - Zagon", "Za reset nastavitev:", "PRITISNI GUMB GPIO" + String(cfgResetPin), "Cakam: " + String(rem) + " s", "Ob pritisku drzi " + String(cfgResetHoldSec) + "s");
+        if (cfgLang == "sl") showResetOledLines("KlicLink - Zagon", "Za reset nastavitev:", "PRITISNI GUMB GPIO" + String(cfgResetPin), "Cakam: " + String(rem) + " s", "Ob pritisku drzi " + String(cfgResetHoldSec) + "s");
+        else if (cfgLang == "de") showResetOledLines("KlicLink - Start", "Fuer Werksreset:", "DRUECKE GPIO" + String(cfgResetPin), "Warte: " + String(rem) + " s", "Halten fuer " + String(cfgResetHoldSec) + "s");
+        else if (cfgLang == "hr") showResetOledLines("KlicLink - Start", "Za reset postavki:", "PRITISNI GPIO" + String(cfgResetPin), "Cekam: " + String(rem) + " s", "Drzi " + String(cfgResetHoldSec) + "s");
+        else showResetOledLines("KlicLink - Boot", "For factory reset:", "PRESS BUTTON GPIO" + String(cfgResetPin), "Wait: " + String(rem) + " s", "Hold for " + String(cfgResetHoldSec) + "s");
       }
     }
     if (digitalRead(cfgResetPin) == LOW) {
@@ -562,26 +874,41 @@ void checkBootFactoryReset() {
     if (rem != lastHoldRem || (elapsed % 200 < 35)) {
       lastHoldRem = rem;
       if (cfgOledMode == "72x40") {
-        showResetOledLines("DRZI GUMB!", "Reset cez:", "   " + String(rem) + " s", buildBar(pct, 10), "Ne spusti!");
+        if (cfgLang == "sl") showResetOledLines("DRZI GUMB!", "Reset cez:", "   " + String(rem) + " s", buildBar(pct, 10), "Ne spusti!");
+        else if (cfgLang == "de") showResetOledLines("HALTEN!", "Reset in:", "   " + String(rem) + " s", buildBar(pct, 10), "Halten!");
+        else if (cfgLang == "hr") showResetOledLines("DRZI TIPKU!", "Reset za:", "   " + String(rem) + " s", buildBar(pct, 10), "Ne pustaj!");
+        else showResetOledLines("HOLD BTN!", "Reset in:", "   " + String(rem) + " s", buildBar(pct, 10), "Keep hold!");
       } else {
-        showResetOledLines("PONASTAVITEV ESP32", "Drzi gumb pritisnjen", "Odstevanje: " + String(rem) + " s", buildBar(pct, 18), "Ne spusti do 0s!");
+        if (cfgLang == "sl") showResetOledLines("PONASTAVITEV ESP32", "Drzi gumb pritisnjen", "Odstevanje: " + String(rem) + " s", buildBar(pct, 18), "Ne spusti do 0s!");
+        else if (cfgLang == "de") showResetOledLines("ESP32 ZURUECKSETZEN", "Taste gedrueckt halten", "Countdown: " + String(rem) + " s", buildBar(pct, 18), "Bis 0s halten!");
+        else if (cfgLang == "hr") showResetOledLines("RESETIRANJE ESP32", "Drzi tipku pritisnutu", "Odbrojavanje: " + String(rem) + " s", buildBar(pct, 18), "Ne pustaj do 0s!");
+        else showResetOledLines("FACTORY RESET", "Keep button held", "Countdown: " + String(rem) + " s", buildBar(pct, 18), "Hold until 0s!");
       }
     }
     delay(30);
   }
 
   if (!countdownDone) {
-    Serial.println("[RESET] Gumb prehitro spuscen - preklicano.");
-    showResetOledLines("Preklicano", "Nadaljujem", "zagon...", "", "");
+    Serial.println("[RESET] Button released early - cancelled.");
+    if (cfgLang == "sl") showResetOledLines("Preklicano", "Nadaljujem", "zagon...", "", "");
+    else if (cfgLang == "de") showResetOledLines("Abgebrochen", "Starte", "weiter...", "", "");
+    else if (cfgLang == "hr") showResetOledLines("Otkazano", "Nastavljam", "pokretanje...", "", "");
+    else showResetOledLines("Cancelled", "Resuming", "boot...", "", "");
     delay(700);
     return;
   }
 
-  Serial.println("[RESET] Odstevanje koncano - cakam na spust gumba.");
+  Serial.println("[RESET] Countdown finished - waiting for button release.");
   if (cfgOledMode == "72x40") {
-    showResetOledLines("SPUSTI GUMB", "ZDAJ!", "Za reset in", "ciscenje", "pomnilnika");
+    if (cfgLang == "sl") showResetOledLines("SPUSTI GUMB", "ZDAJ!", "Za reset in", "ciscenje", "pomnilnika");
+    else if (cfgLang == "de") showResetOledLines("LOSLASSEN", "JETZT!", "Fuer Reset", "& Speicher", "loeschen");
+    else if (cfgLang == "hr") showResetOledLines("PUSTI TIPKU", "SADA!", "Za reset i", "brisanje", "memorije");
+    else showResetOledLines("RELEASE BTN", "NOW!", "To reset", "& wipe", "memory");
   } else {
-    showResetOledLines("ODSTEVANJE KONCANO!", ">>> SPUSTI GUMB <<<", "Ob spustu sledi:", "Ponastavitev in", "ciscenje pomnilnika");
+    if (cfgLang == "sl") showResetOledLines("ODSTEVANJE KONCANO!", ">>> SPUSTI GUMB <<<", "Ob spustu sledi:", "Ponastavitev in", "ciscenje pomnilnika");
+    else if (cfgLang == "de") showResetOledLines("COUNTDOWN FERTIG!", ">>> LOSLASSEN <<<", "Danach folgt:", "Werksreset und", "Speicher loeschen");
+    else if (cfgLang == "hr") showResetOledLines("ODBROJAVANJE GOTOVO!", ">>> PUSTI TIPKU <<<", "Pri pustanju:", "Resetiranje i", "brisanje memorije");
+    else showResetOledLines("COUNTDOWN DONE!", ">>> RELEASE BTN <<<", "On release:", "Factory reset &", "memory wipe");
   }
 
   while (digitalRead(cfgResetPin) == LOW) {
@@ -685,7 +1012,7 @@ void upsertCallFromJson(const String& json) {
   if (!num.length()) return;
   if (ts <= 0) ts = (long long)time(nullptr);
   if (!id.length()) id = String(ts) + "_" + num;
-  if (!name.length()) name = "Neznan";
+  if (!name.length()) name = getEspText("unknown_caller");
   if (!type.length()) type = "incoming";
 
   String dateStr = (ts > 1700000000) ? formatEpochDate(ts) : currentDateStr();
@@ -706,7 +1033,7 @@ void upsertCallFromJson(const String& json) {
   rec.duration = dur;
   if (cfgAutoDoneEnabled && dur > cfgAutoDoneSec) {
     rec.calledBack = true;
-    rec.calledBackAt = "Samod. (>" + String(cfgAutoDoneSec) + "s)";
+    rec.calledBackAt = getEspText("auto_prefix") + " (>" + String(cfgAutoDoneSec) + "s)";
   } else {
     rec.calledBack = false;
     rec.calledBackAt = "";
@@ -818,7 +1145,7 @@ void markWebClientActivity() {
   bool firstWeb = (lastWebActivityMs == 0);
   lastWebActivityMs = millis();
   if (!hasClientConnected || firstWeb) {
-    setEspStatusBanner("WWW povezan", server.client().remoteIP().toString(), true);
+    setEspStatusBanner(getOledText("www_conn"), server.client().remoteIP().toString(), true);
   }
 }
 
@@ -829,7 +1156,7 @@ void updateOledDisplay() {
   bool wifiOk = (!apMode && WiFi.status() == WL_CONNECTED);
   String ip = apMode ? WiFi.softAPIP().toString() : (wifiOk ? WiFi.localIP().toString() : "0.0.0.0");
   String dns = cfgHostname + ".local";
-  String wifiName = apMode ? "AP:Setup" : (wifiOk ? WiFi.SSID() : (cfgWifiSsid.length() ? ("!" + cfgWifiSsid) : "WiFi:ni nast"));
+  String wifiName = apMode ? getOledText("setup_ap") : (wifiOk ? WiFi.SSID() : (cfgWifiSsid.length() ? ("!" + cfgWifiSsid) : getOledText("wifi_not_set")));
   String linksCompact = String(bleClientConnected ? "B+" : "B-") +
                         (wifiOk ? " W+" : (apMode ? " AP" : " W-")) +
                         (isWebClientRecent() ? " H+" : "") +
@@ -838,22 +1165,20 @@ void updateOledDisplay() {
   oledClear();
   if (cfgOledMode == "72x40") {
     if (!hasClientConnected) {
-      // PRVI ZASLON: aktualne informacije o povezovanju, dokler se ne povezes
       if (oledPageIdx % 2 == 0) {
         oledDrawTextLine(0, 0, "KlicLink " + currentTimeShort());
-        oledDrawTextLine(1, 0, "BLE: Cakam");
-        oledDrawTextLine(2, 0, apMode ? "AP:Setup" : wifiName.substring(0, 12));
+        oledDrawTextLine(1, 0, getOledText("ble_wait"));
+        oledDrawTextLine(2, 0, apMode ? getOledText("setup_ap") : wifiName.substring(0, 12));
         oledDrawTextLine(3, 0, ip.substring(0, 12));
         oledDrawTextLine(4, 0, dns.substring(0, 12));
       } else {
-        oledDrawTextLine(0, 0, "POVEZI SE:");
+        oledDrawTextLine(0, 0, getOledText("connect_hdr"));
         oledDrawTextLine(1, 0, "B:" + cfgDeviceName.substring(0, 10));
-        oledDrawTextLine(2, 0, apMode ? "WiFi:KlicLnk" : (wifiOk ? ("RSSI:" + String(WiFi.RSSI())) : "Nastavi v app"));
+        oledDrawTextLine(2, 0, apMode ? "WiFi:KlicLnk" : (wifiOk ? ("RSSI:" + String(WiFi.RSSI())) : getOledText("set_in_app")));
         oledDrawTextLine(3, 0, dns.substring(0, 12));
         oledDrawTextLine(4, 0, "C:" + String(cachedPending) + " OK:" + String(cachedDone));
       }
     } else {
-      // STATUS ZASLON po povezavi: vse aktivne povezave + obvestila o statusu
       bool showAlert = (statusEventMs > 0 && (millis() - statusEventMs < 6000UL)) || (oledPageIdx % 2 == 1);
       if (!showAlert) {
         oledDrawTextLine(0, 0, (bleClientConnected ? "BLE:OK " : "BLE:-- ") + currentTimeShort());
@@ -872,13 +1197,13 @@ void updateOledDisplay() {
   } else {
     if (!hasClientConnected) {
       oledDrawTextLine(0, 0, "KlicLink   " + currentTimeShort());
-      oledDrawTextLine(1, 0, "Prvi zaslon - cakam");
+      oledDrawTextLine(1, 0, getOledText("first_wait"));
       oledDrawTextLine(2, 0, "BLE: " + cfgDeviceName.substring(0, 16));
       oledDrawTextLine(3, 0, apMode ? "WiFi: AP KlicLink-Setup" : ("WiFi: " + wifiName.substring(0, 15)));
       oledDrawTextLine(4, 0, "IP:  " + ip);
       oledDrawTextLine(5, 0, "DNS: " + dns);
-      oledDrawTextLine(6, 0, "Ura: " + currentDstLabel());
-      oledDrawTextLine(7, 0, "Klici C:" + String(cachedPending) + " OK:" + String(cachedDone));
+      oledDrawTextLine(6, 0, getOledText("time_lbl") + currentDstLabel());
+      oledDrawTextLine(7, 0, getOledText("calls") + " C:" + String(cachedPending) + " OK:" + String(cachedDone));
     } else {
       String activeHdr = String(bleClientConnected ? "BLE:OK " : "BLE:-- ") +
                          (wifiOk ? "WiFi:OK " : (apMode ? "AP:OK " : "WiFi:-- ")) +
@@ -888,9 +1213,9 @@ void updateOledDisplay() {
       oledDrawTextLine(2, 0, "IP:" + ip + (isWebClientRecent() ? " [WWW]" : ""));
       oledDrawTextLine(3, 0, "DNS: " + dns);
       oledDrawTextLine(4, 0, "C:" + String(cachedPending) + " OK:" + String(cachedDone) + (cfgSmsFwdEnabled ? " | SMS:ON" : " | SMS:--"));
-      oledDrawTextLine(5, 0, "Ura: " + currentDstLabel());
+      oledDrawTextLine(5, 0, getOledText("time_lbl") + currentDstLabel());
       oledDrawTextLine(6, 0, "STATUS: " + statusHeadline.substring(0, 13));
-      oledDrawTextLine(7, 0, statusDetail.length() ? statusDetail.substring(0, 21) : (lastCallerBanner.length() ? ("Zadnji: " + lastCallerBanner) : ""));
+      oledDrawTextLine(7, 0, statusDetail.length() ? statusDetail.substring(0, 21) : (lastCallerBanner.length() ? (getOledText("last") + lastCallerBanner) : ""));
     }
   }
   oledFlush();
@@ -919,6 +1244,9 @@ String buildBleStatusJson() {
          ",\"rstPin\":" + String(cfgResetPin) +
          ",\"rstPrompt\":" + String(cfgResetPromptSec) +
          ",\"rstHold\":" + String(cfgResetHoldSec) +
+         ",\"lang\":\"" + jsonEscape(cfgLang) +
+         "\",\"layout\":\"" + jsonEscape(cfgLayout) +
+         "\",\"callActive\":" + (g_callActive ? "true" : "false") +
          ",\"msg\":\"" + jsonEscape(stNote) + "\"}";
 }
 
@@ -943,7 +1271,11 @@ String buildBleConfigJson() {
          "\",\"host\":\"" + jsonEscape(cfgHostname) +
          "\",\"tz\":\"" + jsonEscape(cfgTzPosix) +
          "\",\"oled\":\"" + jsonEscape(cfgOledMode) +
-         "\",\"pending\":" + String(cachedPending) +
+         "\",\"lang\":\"" + jsonEscape(cfgLang) +
+         "\",\"phoneLang\":\"" + jsonEscape(cfgPhoneLang) +
+         "\",\"layout\":\"" + jsonEscape(cfgLayout) +
+         "\",\"callActive\":" + (g_callActive ? "true" : "false") +
+         ",\"pending\":" + String(cachedPending) +
          ",\"done\":" + String(cachedDone) +
          ",\"rstPin\":" + String(cfgResetPin) +
          ",\"rstPrompt\":" + String(cfgResetPromptSec) +
@@ -967,6 +1299,16 @@ String buildBleSmsConfigJson() {
 String buildBleAutoDoneJson() {
   return "{\"ev\":\"auto_done_cfg\",\"en\":" + String(cfgAutoDoneEnabled ? "true" : "false") +
          ",\"sec\":" + String(cfgAutoDoneSec) + "}";
+}
+
+String buildBleUiConfigJson(bool includePhoneLang = false) {
+  String j = "{\"ev\":\"ui_cfg\",\"lang\":\"" + jsonEscape(cfgLang) +
+             "\",\"layout\":\"" + jsonEscape(cfgLayout) + "\"";
+  if (includePhoneLang) {
+    j += ",\"phoneLang\":\"" + jsonEscape(cfgPhoneLang) + "\"";
+  }
+  j += "}";
+  return j;
 }
 
 void pushBleChunkSafe(const String& chunk) {
@@ -1046,13 +1388,13 @@ void setupBle() {
   BLEServer server = BLE.createServer();
   server.onConnect([](BLEServer& s, const BLEConnInfo& conn) {
     bleClientConnected = true;
-    setEspStatusBanner("BLE povezan", cfgDeviceName, true);
-    Serial.println("[BLE] Android povezan");
+    setEspStatusBanner(getOledText("ble_conn"), cfgDeviceName, true);
+    Serial.println("[BLE] Android connected");
   });
   server.onDisconnect([](BLEServer& s, const BLEConnInfo& conn, uint8_t reason) {
     bleClientConnected = false;
-    setEspStatusBanner("BLE odklopljen", "Cakam telefon", false);
-    Serial.printf("[BLE] Android odklopljen (0x%02X)\n", reason);
+    setEspStatusBanner(getOledText("ble_disc"), getOledText("wait_phone"), false);
+    Serial.printf("[BLE] Android disconnected (0x%02X)\n", reason);
     BLE.getAdvertising().start();
   });
 
@@ -1114,10 +1456,10 @@ void initWifiStaIdle() {
   WiFi.disconnect(false);
   WiFi.setSleep(false);
   if (!hasClientConnected) {
-    statusHeadline = cfgWifiSsid.length() ? "WiFi ni povezan" : "WiFi ni nast.";
-    statusDetail = cfgWifiSsid.length() ? cfgWifiSsid : "Nastavi v app";
+    statusHeadline = cfgWifiSsid.length() ? getOledText("wifi_no_conn") : getOledText("wifi_not_set");
+    statusDetail = cfgWifiSsid.length() ? cfgWifiSsid : getOledText("set_in_app");
   }
-  Serial.println("[WiFi] Zagon v cistem STA nacinu (brez WiFi AP)");
+  Serial.println("[WiFi] Started in STA idle mode");
 }
 
 void startApMode() {
@@ -1131,7 +1473,7 @@ void startApMode() {
   delay(200);
   dnsServer.start(53, "*", WiFi.softAPIP());
   if (!hasClientConnected) {
-    statusHeadline = "AP Setup pripravljen";
+    statusHeadline = getOledText("ap_ready");
     statusDetail = WiFi.softAPIP().toString();
   }
   Serial.print("[WiFi] Setup AP zagnan na ");
@@ -1213,7 +1555,7 @@ int scanWifiSafe() {
 
 // ---------------- Spletni vmesnik HTML ----------------
 const char INDEX_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
-<html lang="sl">
+<html lang="en">
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>KlicLink ESP32-C3</title>
@@ -1225,13 +1567,17 @@ body.light{--bg:#f2f6fb;--card:#fff;--card2:#f8fafc;--text:#0f172a;--muted:#6474
 header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.85rem;padding:1rem 1.4rem;background:var(--card);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:10}
 .brand{display:flex;align-items:center;gap:.7rem;font-weight:700;font-size:1.3rem}.sub{font-size:.86rem;color:var(--muted);font-weight:500}
 .dot{width:.7rem;height:.7rem;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok)}
-.nav{display:flex;gap:.55rem;flex-wrap:wrap}
+.nav{display:flex;gap:.55rem;flex-wrap:wrap;align-items:center}
 .btn{background:var(--card2);color:var(--text);border:1px solid var(--border);padding:.55rem .9rem;border-radius:.7rem;cursor:pointer;font-weight:600;font-size:.93rem}
 .btn.primary{background:var(--accent);color:#04121d;border-color:var(--accent)}.btn.danger{border-color:var(--err);color:var(--err)}
 .toolbar{display:flex;flex-wrap:wrap;gap:.7rem;align-items:center;padding:.85rem 1.4rem;background:var(--card2);border-bottom:1px solid var(--border)}
 input,select{background:var(--bg);color:var(--text);border:1px solid var(--border);padding:.55rem .7rem;border-radius:.55rem;font-size:.93rem}
-.split{display:grid;grid-template-columns:1fr 1fr;gap:1.1rem;padding:1.1rem 1.4rem}@media(max-width:960px){.split{grid-template-columns:1fr}}
-.pane{background:var(--card);border:1px solid var(--border);border-radius:1rem;overflow:hidden;display:flex;flex-direction:column;min-height:420px}
+.split{display:grid;grid-template-columns:1fr;gap:1.1rem;padding:1.1rem 1.4rem}
+.split.layout-portrait{grid-template-columns:1fr}
+.split.layout-landscape{grid-template-columns:1fr 1fr}
+.split.layout-auto{grid-template-columns:1fr 1fr}
+@media(max-width:960px){.split.layout-auto{grid-template-columns:1fr}}
+.pane{background:var(--card);border:1px solid var(--border);border-radius:1rem;overflow:hidden;display:flex;flex-direction:column;min-height:360px}
 .pane-head{display:flex;justify-content:space-between;align-items:center;padding:.85rem 1.1rem;border-bottom:1px solid var(--border);background:var(--card2)}
 .pane-title{font-weight:700;font-size:1.08rem;display:flex;align-items:center;gap:.55rem}
 .badge{padding:.15rem .65rem;border-radius:999px;font-size:.86rem;font-weight:700}.badge.todo{background:rgba(245,158,11,.2);color:var(--warn)}.badge.done{background:rgba(16,185,129,.2);color:var(--ok)}
@@ -1251,126 +1597,313 @@ h3{margin-top:0;font-size:1.15rem}
 a.tel{color:var(--accent);text-decoration:none;font-weight:700;font-size:1.12rem;cursor:pointer;letter-spacing:.01em}a.tel:hover{text-decoration:underline}
 td.caller{font-size:1.08rem;font-weight:600}
 .dial-btn{background:rgba(16,185,129,.16);color:var(--ok);border:1px solid rgba(16,185,129,.35);border-radius:.5rem;padding:.24rem .55rem;font-size:.85rem;font-weight:600;cursor:pointer;margin-left:.5rem}
-.hang-btn{background:rgba(244,63,94,.16);color:var(--err);border:1px solid rgba(244,63,94,.4);border-radius:.5rem;padding:.24rem .55rem;font-size:.85rem;font-weight:600;cursor:pointer;margin-left:.35rem}
+.hang-btn{background:rgba(244,63,94,.16);color:var(--err);border:1px solid rgba(244,63,94,.4);border-radius:.5rem;padding:.24rem .55rem;font-size:.85rem;font-weight:600;cursor:pointer;margin-left:.5rem}
 .clock-big{font-size:1.3rem;font-weight:700;color:var(--text)}
 </style></head><body>
 <header>
   <div><div class="brand"><span class="dot"></span><span id="devTitle">KlicLink ESP32-C3</span></div><div class="sub" id="netBanner">DNS: kliclink.local</div></div>
   <div class="nav">
-    <button class="btn primary" onclick="showTab('board',this)">Pregled klicev</button>
-    <button class="btn" onclick="showTab('sms',this)">SMS Posredovanje</button>
-    <button class="btn" onclick="showTab('logs',this)">CSV Logi</button>
-    <button class="btn" onclick="showTab('wifi',this)">WiFi povezava</button>
-    <button class="btn" onclick="showTab('settings',this)">Nastavitve &amp; Backup</button>
+    <button class="btn primary" data-i18n="nav_board" onclick="showTab('board',this)">Call Log</button>
+    <button class="btn" data-i18n="nav_sms" onclick="showTab('sms',this)">SMS Forwarding</button>
+    <button class="btn" data-i18n="nav_logs" onclick="showTab('logs',this)">CSV Logs</button>
+    <button class="btn" data-i18n="nav_wifi" onclick="showTab('wifi',this)">WiFi</button>
+    <button class="btn" data-i18n="nav_settings" onclick="showTab('settings',this)">Settings &amp; Backup</button>
+    <select id="hdrLang" onchange="changeEspLang(this.value)" title="ESP32 Language" style="padding:.48rem .6rem">
+      <option value="en">EN</option><option value="sl">SL</option><option value="de">DE</option><option value="hr">HR</option>
+    </select>
   </div>
 </header>
 <div id="tab-board" class="section active" style="max-width:none;padding:0">
   <div class="toolbar">
-    <label>Datum: <input type="date" id="datePick" onchange="loadCalls()"></label>
-    <input type="text" id="searchBox" placeholder="Išči številko ali ime..." oninput="renderTables()" style="min-width:200px">
-    <button class="btn primary" onclick="exportCsv()">Izvozi CSV (Excel)</button>
-    <button class="btn" onclick="loadCalls()">Osveži</button>
-    <button type="button" class="btn danger" id="hangBarBtn" onclick="hangupCall()" title="Prekini trenutni klic na telefonu">✕ Prekini klic</button>
+    <label><span data-i18n="lbl_date">Date:</span> <input type="date" id="datePick" onchange="loadCalls()"></label>
+    <input type="text" id="searchBox" data-i18n-ph="ph_search" placeholder="Search number or name..." oninput="renderTables()" style="min-width:190px">
+    <select id="barLayout" onchange="changeLayout(this.value)" title="Layout">
+      <option value="portrait" data-i18n="opt_portrait">Top / Bottom</option>
+      <option value="landscape" data-i18n="opt_landscape">Side by side</option>
+      <option value="auto" data-i18n="opt_auto">Auto</option>
+    </select>
+    <button class="btn primary" data-i18n="btn_export" onclick="exportCsv()">Export CSV (Excel)</button>
+    <button class="btn" data-i18n="btn_refresh" onclick="loadCalls()">Refresh</button>
+    <button type="button" class="btn danger" id="hangBarBtn" data-i18n="btn_hangup_bar" onclick="hangupCall(event)" style="display:none">✕ Hang up</button>
     <div style="margin-left:auto;display:flex;align-items:center;gap:1rem;flex-wrap:wrap">
       <span id="statusInfo" style="color:var(--muted);font-size:.9rem"></span>
       <span id="liveClock" class="mono clock-big">--:--:--</span>
     </div>
   </div>
-  <div class="split">
-    <div class="pane"><div class="pane-head"><div class="pane-title">Še potrebno poklicati <span id="todoCount" class="badge todo">0</span></div></div>
-      <div class="table-wrap"><table><thead><tr><th></th><th>Številka</th><th>Klicatelj</th><th>Vrsta</th><th>Čas</th><th>Trajanje</th></tr></thead><tbody id="todoBody"></tbody></table></div></div>
-    <div class="pane"><div class="pane-head"><div class="pane-title">Opravljeno (sivo) <span id="doneCount" class="badge done">0</span></div></div>
-      <div class="table-wrap"><table><thead><tr><th></th><th>Številka</th><th>Klicatelj</th><th>Vrsta</th><th>Čas</th><th>Poklicano ob</th></tr></thead><tbody id="doneBody"></tbody></table></div></div>
+  <div id="callsSplit" class="split layout-portrait">
+    <div class="pane"><div class="pane-head"><div class="pane-title"><span data-i18n="pane_todo">To call</span> <span id="todoCount" class="badge todo">0</span></div></div>
+      <div class="table-wrap"><table><thead><tr><th></th><th data-i18n="th_number">Number</th><th data-i18n="th_caller">Caller</th><th data-i18n="th_type">Type</th><th data-i18n="th_time">Time</th><th data-i18n="th_dur">Duration</th></tr></thead><tbody id="todoBody"></tbody></table></div></div>
+    <div class="pane"><div class="pane-head"><div class="pane-title"><span data-i18n="pane_done">Done (gray)</span> <span id="doneCount" class="badge done">0</span></div></div>
+      <div class="table-wrap"><table><thead><tr><th></th><th data-i18n="th_number">Number</th><th data-i18n="th_caller">Caller</th><th data-i18n="th_type">Type</th><th data-i18n="th_time">Time</th><th data-i18n="th_called_at">Called back at</th></tr></thead><tbody id="doneBody"></tbody></table></div></div>
   </div>
 </div>
 <div id="tab-sms" class="section">
-  <div class="card"><h3>Samodejno posredovanje SMS sporočil (Telefon ↔ ESP32-C3)</h3>
-    <p class="sub" style="margin-top:0">Ko je funkcija vklopljena in telefon prejme SMS, ga aplikacija KlicLink samodejno posreduje na nastavljeno telefonsko številko. Spremembe tukaj se ob shranjevanju takoj pošljejo na telefon preko BLE.</p>
+  <div class="card"><h3 data-i18n="sms_title">Automatic SMS Forwarding (Phone ↔ ESP32-C3)</h3>
+    <p class="sub" style="margin-top:0" data-i18n="sms_desc">When enabled and the phone receives an SMS, KlicLink automatically forwards it to the target number. Changes saved here are immediately pushed to the phone via BLE.</p>
     <div class="grid2">
-      <div><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="smsEnabled" class="cb"> <strong>Vklopi posredovanje SMS sporočil</strong></label></div>
-      <div><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="smsIncludeSender" class="cb" checked> Vključi pošiljatelja v vsebino SMS</label></div>
-      <div><label>Ciljna telefonska številka<br><input id="smsTargetNum" placeholder="+38641123456" style="width:100%" class="mono"></label></div>
-      <div><label>Filter besed ali številk (neobvezno, ločeno z vejico)<br><input id="smsFilter" placeholder="npr. koda, račun, +38640" style="width:100%"></label></div>
+      <div><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="smsEnabled" class="cb"> <strong data-i18n="sms_enable">Enable SMS forwarding</strong></label></div>
+      <div><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="smsIncludeSender" class="cb" checked> <span data-i18n="sms_inc_sender">Include sender in SMS text</span></label></div>
+      <div><label><span data-i18n="sms_target">Target phone number</span><br><input id="smsTargetNum" placeholder="+38641123456" style="width:100%" class="mono"></label></div>
+      <div><label><span data-i18n="sms_filter">Keyword or number filter (optional, comma-separated)</span><br><input id="smsFilter" data-i18n-ph="ph_sms_filter" placeholder="e.g. code, invoice, +38640" style="width:100%"></label></div>
     </div>
     <div style="margin-top:1rem;display:flex;align-items:center;gap:.7rem;flex-wrap:wrap">
-      <button class="btn primary" onclick="saveSmsSettings()">Shrani in pošlji na telefon</button>
-      <button class="btn" onclick="sendTestSms()">Pošlji testni SMS</button>
+      <button class="btn primary" data-i18n="sms_save" onclick="saveSmsSettings()">Save &amp; push to phone</button>
+      <button class="btn" data-i18n="sms_test" onclick="sendTestSms()">Send test SMS</button>
       <span id="smsMsg" style="color:var(--ok)"></span>
     </div>
   </div>
   <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.7rem">
-      <h3 style="margin:0">Zadnja posredovana SMS sporočila</h3>
-      <button class="btn" onclick="loadSmsLogs()">Osveži</button>
+      <h3 style="margin:0" data-i18n="sms_logs_title">Recent forwarded SMS</h3>
+      <button class="btn" data-i18n="btn_refresh" onclick="loadSmsLogs()">Refresh</button>
     </div>
-    <div class="table-wrap"><table><thead><tr><th>Čas</th><th>Pošiljatelj</th><th>Ciljna št.</th><th>Sporočilo</th><th>Status</th></tr></thead><tbody id="smsLogBody"></tbody></table></div>
+    <div class="table-wrap"><table><thead><tr><th data-i18n="th_time">Time</th><th data-i18n="th_sender">Sender</th><th data-i18n="th_target">Target</th><th data-i18n="th_msg">Message</th><th data-i18n="th_status">Status</th></tr></thead><tbody id="smsLogBody"></tbody></table></div>
   </div>
 </div>
 <div id="tab-logs" class="section">
-  <div class="card"><h3>Dnevne CSV datoteke na ESP32-C3</h3><div id="logsList"></div></div>
+  <div class="card"><h3 data-i18n="logs_title">Daily CSV files on ESP32-C3</h3><div id="logsList"></div></div>
   <div id="logPreviewCard" class="card" style="display:none">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.75rem;flex-wrap:wrap;gap:.5rem">
-      <h3 style="margin:0" id="logPreviewTitle">Predogled loga</h3>
-      <button class="btn" onclick="document.getElementById('logPreviewCard').style.display='none'">Zapri predogled</button>
+      <h3 style="margin:0" id="logPreviewTitle" data-i18n="log_preview">Log preview</h3>
+      <button class="btn" data-i18n="btn_close_preview" onclick="document.getElementById('logPreviewCard').style.display='none'">Close preview</button>
     </div>
-    <div class="table-wrap"><table><thead><tr><th>Čas</th><th>Številka</th><th>Klicatelj</th><th>Vrsta</th><th>Trajanje</th><th>Status</th></tr></thead><tbody id="logPreviewBody"></tbody></table></div>
+    <div class="table-wrap"><table><thead><tr><th data-i18n="th_time">Time</th><th data-i18n="th_number">Number</th><th data-i18n="th_caller">Caller</th><th data-i18n="th_type">Type</th><th data-i18n="th_dur">Duration</th><th data-i18n="th_status">Status</th></tr></thead><tbody id="logPreviewBody"></tbody></table></div>
   </div>
 </div>
 <div id="tab-wifi" class="section"><div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.85rem"><h3 style="margin:0">Samodejno skeniranje WiFi</h3><button class="btn primary" onclick="scanWifi()">Skeniraj</button></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.85rem"><h3 style="margin:0" data-i18n="wifi_title">Automatic WiFi Scan</h3><button class="btn primary" data-i18n="btn_scan" onclick="scanWifi()">Scan</button></div>
   <div id="wifiList"></div>
-  <div class="grid2" style="margin-top:.85rem"><div><label>SSID<br><input id="wifiSsid" style="width:100%"></label></div><div><label>Geslo<br><input id="wifiPass" type="password" style="width:100%"></label></div></div>
-  <div style="margin-top:.85rem"><button class="btn primary" onclick="saveWifi()">Shrani in poveži</button><span id="wifiMsg" style="margin-left:.7rem;color:var(--accent)"></span></div>
+  <div class="grid2" style="margin-top:.85rem"><div><label>SSID<br><input id="wifiSsid" style="width:100%"></label></div><div><label><span data-i18n="wifi_pass">Password</span><br><input id="wifiPass" type="password" style="width:100%"></label></div></div>
+  <div style="margin-top:.85rem"><button class="btn primary" data-i18n="btn_save_connect" onclick="saveWifi()">Save &amp; connect</button><span id="wifiMsg" style="margin-left:.7rem;color:var(--accent)"></span></div>
 </div></div>
 <div id="tab-settings" class="section">
-  <div class="card"><h3>Naprava, Vmesnik, Časovni pas (DST) in Samodejno opravljeno</h3>
+  <div class="card"><h3 data-i18n="cfg_lang_card">Language &amp; Data View</h3>
     <div class="grid2">
-      <div><label>BLE Ime naprave<br><input id="cfgName" style="width:100%"></label></div>
-      <div><label>DNS Hostname (.local)<br><input id="cfgHost" style="width:100%"></label></div>
-      <div><label>Časovni pas (samodejni zimski/letni čas)<br><select id="cfgTzPreset" onchange="if(this.value)document.getElementById('cfgTz').value=this.value" style="width:100%">
-        <option value="CET-1CEST,M3.5.0,M10.5.0/3">Slovenija / Srednja Evropa (CET/CEST DST)</option>
-        <option value="GMT0BST,M3.5.0/1,M10.5.0">Velika Britanija (GMT/BST DST)</option>
-        <option value="EET-2EEST,M3.5.0/3,M10.5.0/4">Vzhodna Evropa (EET/EEST DST)</option>
-        <option value="UTC0">UTC (brez premika ure)</option>
-        <option value="">Po meri (spodaj)</option>
+      <div><label><span data-i18n="cfg_esp_lang">ESP32 Web UI &amp; OLED language</span><br>
+        <select id="cfgLang" onchange="changeEspLang(this.value)" style="width:100%">
+          <option value="en">English</option><option value="sl">Slovenščina</option><option value="de">Deutsch</option><option value="hr">Hrvatski</option>
+        </select></label></div>
+      <div><label><span data-i18n="cfg_phone_lang">Phone App language (BLE sync)</span><br>
+        <select id="cfgPhoneLang" onchange="changePhoneLang(this.value)" style="width:100%">
+          <option value="en">English</option><option value="sl">Slovenščina</option><option value="de">Deutsch</option><option value="hr">Hrvatski</option>
+        </select></label></div>
+      <div><label><span data-i18n="cfg_layout">Call list layout (ESP32 &amp; Phone)</span><br>
+        <select id="cfgLayout" onchange="changeLayout(this.value)" style="width:100%">
+          <option value="portrait" data-i18n="opt_portrait_full">Portrait (Active top / Done bottom)</option>
+          <option value="landscape" data-i18n="opt_landscape_full">Landscape (Side by side)</option>
+          <option value="auto" data-i18n="opt_auto_full">Auto (by screen width)</option>
+        </select></label></div>
+      <div style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn primary" data-i18n="btn_apply_both" onclick="applyBothLang()">Apply ESP32 language to both</button>
+        <span id="uiSyncMsg" style="color:var(--ok);font-size:.9rem"></span>
+      </div>
+    </div>
+  </div>
+  <div class="card"><h3 data-i18n="cfg_title">Device, Interface, Timezone (DST) &amp; Auto-Done</h3>
+    <div class="grid2">
+      <div><label><span data-i18n="cfg_ble_name">BLE Device Name</span><br><input id="cfgName" style="width:100%"></label></div>
+      <div><label><span data-i18n="cfg_dns_host">DNS Hostname (.local)</span><br><input id="cfgHost" style="width:100%"></label></div>
+      <div><label><span data-i18n="cfg_tz">Timezone (auto DST)</span><br><select id="cfgTzPreset" onchange="if(this.value)document.getElementById('cfgTz').value=this.value" style="width:100%">
+        <option value="CET-1CEST,M3.5.0,M10.5.0/3" data-i18n="tz_cet">Central Europe (CET/CEST DST)</option>
+        <option value="GMT0BST,M3.5.0/1,M10.5.0" data-i18n="tz_uk">United Kingdom (GMT/BST DST)</option>
+        <option value="EET-2EEST,M3.5.0/3,M10.5.0/4" data-i18n="tz_eet">Eastern Europe (EET/EEST DST)</option>
+        <option value="UTC0" data-i18n="tz_utc">UTC (no DST)</option>
+        <option value="" data-i18n="tz_custom">Custom (below)</option>
       </select></label></div>
-      <div><label>POSIX TZ pravilo<br><input id="cfgTz" style="width:100%" class="mono"></label></div>
-      <div><label>Mali OLED zaslon na C3<br><select id="cfgOled" style="width:100%"><option value="72x40">0.42" OLED (72x40 C3 mini)</option><option value="128x64">0.96" OLED (128x64)</option><option value="off">Izklopljen</option></select></label></div>
-      <div><label>OLED I2C Pini (SDA / SCL)<br><div style="display:flex;gap:8px"><input id="cfgSda" type="number" style="width:50%"><input id="cfgScl" type="number" style="width:50%"></div></label></div>
-      <div><label>Tema vmesnika<br><select id="cfgTheme" style="width:100%"><option value="dark">Temna</option><option value="light">Svetla</option></select></label></div>
-      <div><label>Barva poudarka<br><select id="cfgAccent" style="width:100%"><option value="#22d3ee">Cyan</option><option value="#10b981">Emerald</option><option value="#f59e0b">Amber</option><option value="#6366f1">Indigo</option></select></label></div>
-      <div><label>Velikost pisave za celoten vmesnik: <strong id="cfgFontLbl">100%</strong><br>
+      <div><label><span data-i18n="cfg_tz_rule">POSIX TZ rule</span><br><input id="cfgTz" style="width:100%" class="mono"></label></div>
+      <div><label><span data-i18n="cfg_oled">Small OLED display on C3</span><br><select id="cfgOled" style="width:100%"><option value="72x40">0.42" OLED (72x40 C3 mini)</option><option value="128x64">0.96" OLED (128x64)</option><option value="off" data-i18n="opt_off">Disabled</option></select></label></div>
+      <div><label><span data-i18n="cfg_pins">OLED I2C Pins (SDA / SCL)</span><br><div style="display:flex;gap:8px"><input id="cfgSda" type="number" style="width:50%"><input id="cfgScl" type="number" style="width:50%"></div></label></div>
+      <div><label><span data-i18n="cfg_theme">UI Theme</span><br><select id="cfgTheme" style="width:100%"><option value="dark" data-i18n="opt_dark">Dark</option><option value="light" data-i18n="opt_light">Light</option></select></label></div>
+      <div><label><span data-i18n="cfg_accent">Accent Color</span><br><select id="cfgAccent" style="width:100%"><option value="#22d3ee">Cyan</option><option value="#10b981">Emerald</option><option value="#f59e0b">Amber</option><option value="#6366f1">Indigo</option></select></label></div>
+      <div><label><span data-i18n="cfg_font">Global UI Font Size:</span> <strong id="cfgFontLbl">100%</strong><br>
         <div style="display:flex;gap:6px;align-items:center;margin-top:4px">
           <button type="button" class="btn" onclick="stepFontScale(-10)">A-</button>
           <input id="cfgFontScale" type="range" min="75" max="150" step="5" value="100" oninput="previewFontScale(this.value)" style="flex:1">
           <button type="button" class="btn" onclick="stepFontScale(10)">A+</button>
         </div>
       </label></div>
-      <div><label>CSV ločilo<br><select id="cfgDelim" style="width:100%"><option value=";">Podpičje (;)</option><option value=",">Vejica (,)</option></select></label></div>
-      <div><label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-top:6px"><input type="checkbox" id="cfgAutoDoneEn" class="cb" checked> <strong>Samodejno označi kot opravljeno pri trajanju nad:</strong></label>
+      <div><label><span data-i18n="cfg_delim">CSV Delimiter</span><br><select id="cfgDelim" style="width:100%"><option value=";" data-i18n="opt_semi">Semicolon (;)</option><option value="," data-i18n="opt_comma">Comma (,)</option></select></label></div>
+      <div><label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-top:6px"><input type="checkbox" id="cfgAutoDoneEn" class="cb" checked> <strong data-i18n="cfg_autodone">Auto-mark done when duration exceeds:</strong></label>
         <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
           <input id="cfgAutoDoneRange" type="range" min="1" max="300" value="120" oninput="syncAutoDoneInput(this.value)" style="flex:1">
           <input id="cfgAutoDoneSec" type="number" min="1" max="300" value="120" oninput="syncAutoDoneInput(this.value)" style="width:82px" class="mono">
           <span id="cfgAutoDoneLbl" class="sub">2m 00s</span>
         </div>
       </div>
-      <div><label>Reset ob zagonu: čakanje na gumb (s)<br><input id="cfgRstPrompt" type="number" min="0" max="30" style="width:100%"></label></div>
-      <div><label>Reset ob zagonu: držanje gumba (s)<br><input id="cfgRstHold" type="number" min="1" max="30" style="width:100%"></label></div>
-      <div><label>GPIO pin gumba za reset (privzeto 9 = BOOT)<br><input id="cfgRstPin" type="number" min="0" max="21" style="width:100%"></label></div>
+      <div><label><span data-i18n="cfg_rst_prompt">Boot reset: wait for button (s)</span><br><input id="cfgRstPrompt" type="number" min="0" max="30" style="width:100%"></label></div>
+      <div><label><span data-i18n="cfg_rst_hold">Boot reset: hold button (s)</span><br><input id="cfgRstHold" type="number" min="1" max="30" style="width:100%"></label></div>
+      <div><label><span data-i18n="cfg_rst_pin">Reset button GPIO pin (default 9 = BOOT)</span><br><input id="cfgRstPin" type="number" min="0" max="21" style="width:100%"></label></div>
     </div>
-    <p class="sub" style="margin-top:10px">Ob restartu ESP32 na zaslonu najprej prikaže poziv za pritisk in čaka nastavljeno število sekund (privzeto 3 s). Ko gumb pritisnete, odšteva čas držanja (privzeto 5 s), nato ob spustu pobriše nastavitve in pomnilnik.</p>
-    <div style="margin-top:14px"><button class="btn primary" onclick="saveSettings()">Shrani nastavitve</button><span id="cfgMsg" style="margin-left:10px;color:var(--ok)"></span></div>
+    <p class="sub" style="margin-top:10px" data-i18n="cfg_rst_desc">On ESP32 reboot, the screen shows a press prompt for the configured seconds (default 3s). Holding the button counts down (default 5s), then clears settings and storage on release.</p>
+    <div style="margin-top:14px"><button class="btn primary" data-i18n="btn_save_cfg" onclick="saveSettings()">Save settings</button><span id="cfgMsg" style="margin-left:10px;color:var(--ok)"></span></div>
   </div>
-  <div class="card"><h3>Backup, Restore &amp; Tovarniška ponastavitev</h3>
+  <div class="card"><h3 data-i18n="bk_title">Backup, Restore &amp; Factory Reset</h3>
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-      <a class="btn primary" href="/api/backup" download="kliclink_backup.json" style="text-decoration:none">Prenesi Backup (.json)</a>
-      <input type="file" id="restoreFile" accept=".json"><button class="btn" onclick="restoreBackup()">Obnovi</button>
-      <button class="btn danger" onclick="factoryReset()">Ponastavi vse in počisti pomnilnik</button>
+      <a class="btn primary" data-i18n="bk_download" href="/api/backup" download="kliclink_backup.json" style="text-decoration:none">Download Backup (.json)</a>
+      <input type="file" id="restoreFile" accept=".json"><button class="btn" data-i18n="bk_restore" onclick="restoreBackup()">Restore</button>
+      <button class="btn danger" data-i18n="bk_reset" onclick="factoryReset()">Reset everything &amp; wipe memory</button>
     </div>
   </div>
 </div>
 <script>
-let allCalls=[],timer=null,clockOffsetMs=0;
+const I18N={
+en:{
+  nav_board:'Call Log',nav_sms:'SMS Forwarding',nav_logs:'CSV Logs',nav_wifi:'WiFi',nav_settings:'Settings & Backup',
+  lbl_date:'Date:',ph_search:'Search number or name...',btn_export:'Export CSV (Excel)',btn_refresh:'Refresh',btn_hangup_bar:'✕ Hang up',
+  opt_portrait:'Top / Bottom',opt_landscape:'Side by side',opt_auto:'Auto',
+  opt_portrait_full:'Portrait (Active top / Done bottom)',opt_landscape_full:'Landscape (Side by side)',opt_auto_full:'Auto (by screen width)',
+  pane_todo:'To call',pane_done:'Done (gray)',th_number:'Number',th_caller:'Caller',th_type:'Type',th_time:'Time',th_dur:'Duration',th_called_at:'Called back at',
+  th_sender:'Sender',th_target:'Target',th_msg:'Message',th_status:'Status',
+  type_missed:'Missed',type_outgoing:'Outgoing',type_incoming:'Incoming',
+  btn_call:'📞 Call',btn_hangup:'✕ Hang up',
+  empty_todo:'No pending calls.',empty_done:'No completed calls.',empty_logs:'No logs.',empty_log_day:'No records for this day.',empty_sms:'No forwarded SMS yet.',
+  sms_title:'Automatic SMS Forwarding (Phone ↔ ESP32-C3)',sms_desc:'When enabled and the phone receives an SMS, KlicLink automatically forwards it to the target number. Changes saved here are pushed to the phone via BLE.',
+  sms_enable:'Enable SMS forwarding',sms_inc_sender:'Include sender in SMS text',sms_target:'Target phone number',sms_filter:'Keyword or number filter (optional, comma-separated)',ph_sms_filter:'e.g. code, invoice, +38640',
+  sms_save:'Save & push to phone',sms_test:'Send test SMS',sms_logs_title:'Recent forwarded SMS',
+  sms_err_num:'Enter target phone number!',sms_saved:'Saved & pushed to phone!',sms_err_test:'Enter target number for test SMS first!',sms_sending_test:'Sending test SMS via phone...',sms_sent_test:'Test SMS sent to phone.',
+  sms_ok:'Sent',sms_fail:'Failed',
+  logs_title:'Daily CSV files on ESP32-C3',log_preview:'Log preview',btn_close_preview:'Close preview',btn_preview:'Preview',btn_delete:'Delete',
+  status_done:'Done',status_wait:'Pending',confirm_del_log:'Delete log ',
+  wifi_title:'Automatic WiFi Scan',btn_scan:'Scan',wifi_pass:'Password',btn_save_connect:'Save & connect',scanning:'Scanning...',saved:'Saved!',
+  cfg_lang_card:'Language & Data View',cfg_esp_lang:'ESP32 Web UI & OLED language',cfg_phone_lang:'Phone App language (BLE sync)',cfg_layout:'Call list layout (ESP32 & Phone)',btn_apply_both:'Apply ESP32 language to both',
+  cfg_title:'Device, Interface, Timezone (DST) & Auto-Done',cfg_ble_name:'BLE Device Name',cfg_dns_host:'DNS Hostname (.local)',cfg_tz:'Timezone (auto DST)',cfg_tz_rule:'POSIX TZ rule',
+  tz_cet:'Central Europe (CET/CEST DST)',tz_uk:'United Kingdom (GMT/BST DST)',tz_eet:'Eastern Europe (EET/EEST DST)',tz_utc:'UTC (no DST)',tz_custom:'Custom (below)',
+  cfg_oled:'Small OLED display on C3',opt_off:'Disabled',cfg_pins:'OLED I2C Pins (SDA / SCL)',cfg_theme:'UI Theme',opt_dark:'Dark',opt_light:'Light',cfg_accent:'Accent Color',
+  cfg_font:'Global UI Font Size:',cfg_delim:'CSV Delimiter',opt_semi:'Semicolon (;)',opt_comma:'Comma (,)',cfg_autodone:'Auto-mark done when duration exceeds:',
+  cfg_rst_prompt:'Boot reset: wait for button (s)',cfg_rst_hold:'Boot reset: hold button (s)',cfg_rst_pin:'Reset button GPIO pin (default 9 = BOOT)',
+  cfg_rst_desc:'On ESP32 reboot, the screen prompts to press for the configured seconds (default 3s). Holding counts down (default 5s), then clears settings and memory on release.',
+  btn_save_cfg:'Save settings',bk_title:'Backup, Restore & Factory Reset',bk_download:'Download Backup (.json)',bk_restore:'Restore',bk_reset:'Reset everything & wipe memory',
+  dial_sending:'Sending call to phone: ',dial_sent:'Calling on phone: ',dial_no_ble:'Phone is not connected via BLE',dial_try_tel:'Try local calling (tel:)?',
+  hang_sending:'Hanging up call on phone...',hang_sent:'Call ended.',err_conn:'ESP32 connection error',
+  reset_c1:'Confirm 1/2: Really erase all settings, WiFi credentials and CSV logs on ESP32-C3?',
+  reset_c2:'Final warning 2/2: All data in ESP32 memory will be PERMANENTLY erased. Continue?',
+  reset_done:'ESP32-C3 is resetting and will reboot.',calls_word:'calls',ui_synced:'Updated!'
+},
+sl:{
+  nav_board:'Pregled klicev',nav_sms:'SMS Posredovanje',nav_logs:'CSV Logi',nav_wifi:'WiFi povezava',nav_settings:'Nastavitve & Backup',
+  lbl_date:'Datum:',ph_search:'Išči številko ali ime...',btn_export:'Izvozi CSV (Excel)',btn_refresh:'Osveži',btn_hangup_bar:'✕ Prekini klic',
+  opt_portrait:'Zgoraj / Spodaj',opt_landscape:'Vzporedno (2 stolpca)',opt_auto:'Samodejno',
+  opt_portrait_full:'Pokončno (Aktivni zgoraj / Opravljeno spodaj)',opt_landscape_full:'Ležeče (Vzporedno 2 stolpca)',opt_auto_full:'Samodejno (glede na širino)',
+  pane_todo:'Še potrebno poklicati',pane_done:'Opravljeno (sivo)',th_number:'Številka',th_caller:'Klicatelj',th_type:'Vrsta',th_time:'Čas',th_dur:'Trajanje',th_called_at:'Poklicano ob',
+  th_sender:'Pošiljatelj',th_target:'Ciljna št.',th_msg:'Sporočilo',th_status:'Status',
+  type_missed:'Zgrešen',type_outgoing:'Narejen',type_incoming:'Prejet',
+  btn_call:'📞 Pokliči',btn_hangup:'✕ Prekini',
+  empty_todo:'Ni čakajočih klicev.',empty_done:'Ni označenih klicev.',empty_logs:'Ni logov.',empty_log_day:'Datoteka za ta dan je prazna.',empty_sms:'Še ni posredovanih SMS sporočil.',
+  sms_title:'Samodejno posredovanje SMS sporočil (Telefon ↔ ESP32-C3)',sms_desc:'Ko je funkcija vklopljena in telefon prejme SMS, ga KlicLink samodejno posreduje na nastavljeno številko. Spremembe se takoj pošljejo na telefon preko BLE.',
+  sms_enable:'Vklopi posredovanje SMS sporočil',sms_inc_sender:'Vključi pošiljatelja v vsebino SMS',sms_target:'Ciljna telefonska številka',sms_filter:'Filter besed ali številk (neobvezno, z vejico)',ph_sms_filter:'npr. koda, račun, +38640',
+  sms_save:'Shrani in pošlji na telefon',sms_test:'Pošlji testni SMS',sms_logs_title:'Zadnja posredovana SMS sporočila',
+  sms_err_num:'Vnesite ciljno številko!',sms_saved:'Shranjeno in poslano na telefon!',sms_err_test:'Najprej vnesite ciljno številko za testni SMS!',sms_sending_test:'Pošiljam testni SMS prek telefona...',sms_sent_test:'Testni SMS poslan na telefon.',
+  sms_ok:'Poslano',sms_fail:'Napaka',
+  logs_title:'Dnevne CSV datoteke na ESP32-C3',log_preview:'Predogled loga',btn_close_preview:'Zapri predogled',btn_preview:'Predogled',btn_delete:'Izbriši',
+  status_done:'Opravljeno',status_wait:'Čaka',confirm_del_log:'Izbrišem ',
+  wifi_title:'Samodejno skeniranje WiFi',btn_scan:'Skeniraj',wifi_pass:'Geslo',btn_save_connect:'Shrani in poveži',scanning:'Skeniram...',saved:'Shranjeno!',
+  cfg_lang_card:'Jezik in Prikaz podatkov',cfg_esp_lang:'Jezik ESP32 vmesnika in OLED',cfg_phone_lang:'Jezik telefonske aplikacije (BLE)',cfg_layout:'Postavitev seznama klicev (ESP32 in Telefon)',btn_apply_both:'Uporabi jezik ESP32 za oboje',
+  cfg_title:'Naprava, Vmesnik, Časovni pas (DST) in Samodejno opravljeno',cfg_ble_name:'BLE Ime naprave',cfg_dns_host:'DNS Hostname (.local)',cfg_tz:'Časovni pas (samodejni DST)',cfg_tz_rule:'POSIX TZ pravilo',
+  tz_cet:'Slovenija / Srednja Evropa (CET/CEST DST)',tz_uk:'Velika Britanija (GMT/BST DST)',tz_eet:'Vzhodna Evropa (EET/EEST DST)',tz_utc:'UTC (brez premika ure)',tz_custom:'Po meri (spodaj)',
+  cfg_oled:'Mali OLED zaslon na C3',opt_off:'Izklopljen',cfg_pins:'OLED I2C Pini (SDA / SCL)',cfg_theme:'Tema vmesnika',opt_dark:'Temna',opt_light:'Svetla',cfg_accent:'Barva poudarka',
+  cfg_font:'Velikost pisave za celoten vmesnik:',cfg_delim:'CSV ločilo',opt_semi:'Podpičje (;)',opt_comma:'Vejica (,)',cfg_autodone:'Samodejno označi kot opravljeno pri trajanju nad:',
+  cfg_rst_prompt:'Reset ob zagonu: čakanje na gumb (s)',cfg_rst_hold:'Reset ob zagonu: držanje gumba (s)',cfg_rst_pin:'GPIO pin gumba za reset (privzeto 9 = BOOT)',
+  cfg_rst_desc:'Ob restartu ESP32 najprej prikaže poziv in čaka nastavljeno število sekund (privzeto 3 s). Ko gumb pritisnete, odšteva čas držanja (privzeto 5 s), nato pobriše pomnilnik.',
+  btn_save_cfg:'Shrani nastavitve',bk_title:'Backup, Restore & Tovarniška ponastavitev',bk_download:'Prenesi Backup (.json)',bk_restore:'Obnovi',bk_reset:'Ponastavi vse in počisti pomnilnik',
+  dial_sending:'Pošiljam klic na telefon: ',dial_sent:'Kličem na telefonu: ',dial_no_ble:'Telefon ni povezan preko BLE',dial_try_tel:'Želite poskusiti lokalno klicanje (tel:)?',
+  hang_sending:'Prekinjam klic na telefonu...',hang_sent:'Klic prekinjen.',err_conn:'Napaka povezave z ESP32',
+  reset_c1:'Potrditev 1/2: Res želite izbrisati vse nastavitve, WiFi podatke in CSV dnevnike na ESP32-C3?',
+  reset_c2:'Zadnje opozorilo 2/2: Vsi podatki v pomnilniku ESP32 bodo NEPOVRATNO izbrisani. Nadaljujem?',
+  reset_done:'ESP32-C3 se ponastavlja in bo ponovno zagnan.',calls_word:'klicev',ui_synced:'Posodobljeno!'
+},
+de:{
+  nav_board:'Anrufliste',nav_sms:'SMS-Weiterleitung',nav_logs:'CSV-Logs',nav_wifi:'WLAN',nav_settings:'Einstellungen & Backup',
+  lbl_date:'Datum:',ph_search:'Nummer oder Name suchen...',btn_export:'CSV exportieren',btn_refresh:'Aktualisieren',btn_hangup_bar:'✕ Auflegen',
+  opt_portrait:'Oben / Unten',opt_landscape:'Nebeneinander',opt_auto:'Auto',
+  opt_portrait_full:'Hochformat (Aktiv oben / Erledigt unten)',opt_landscape_full:'Querformat (2 Spalten)',opt_auto_full:'Auto (nach Bildschirmbreite)',
+  pane_todo:'Anzurufen',pane_done:'Erledigt (grau)',th_number:'Nummer',th_caller:'Anrufer',th_type:'Typ',th_time:'Zeit',th_dur:'Dauer',th_called_at:'Zurückgerufen am',
+  th_sender:'Absender',th_target:'Ziel',th_msg:'Nachricht',th_status:'Status',
+  type_missed:'Verpasst',type_outgoing:'Ausgehend',type_incoming:'Eingehend',
+  btn_call:'📞 Anrufen',btn_hangup:'✕ Auflegen',
+  empty_todo:'Keine offenen Anrufe.',empty_done:'Keine erledigten Anrufe.',empty_logs:'Keine Logs.',empty_log_day:'Keine Einträge für diesen Tag.',empty_sms:'Noch keine weitergeleiteten SMS.',
+  sms_title:'Automatische SMS-Weiterleitung (Telefon ↔ ESP32-C3)',sms_desc:'Wenn aktiv, leitet KlicLink eingehende SMS automatisch an die Zielnummer weiter. Änderungen werden per BLE ans Telefon gesendet.',
+  sms_enable:'SMS-Weiterleitung aktivieren',sms_inc_sender:'Absender in SMS einfügen',sms_target:'Zielrufnummer',sms_filter:'Stichwort- oder Nummernfilter (optional, Komma)',ph_sms_filter:'z.B. Code, Rechnung, +49170',
+  sms_save:'Speichern & senden',sms_test:'Test-SMS senden',sms_logs_title:'Letzte weitergeleitete SMS',
+  sms_err_num:'Zielnummer eingeben!',sms_saved:'Gespeichert & ans Telefon gesendet!',sms_err_test:'Zuerst Zielnummer für Test-SMS eingeben!',sms_sending_test:'Sende Test-SMS über Telefon...',sms_sent_test:'Test-SMS gesendet.',
+  sms_ok:'Gesendet',sms_fail:'Fehler',
+  logs_title:'Tägliche CSV-Dateien auf ESP32-C3',log_preview:'Log-Vorschau',btn_close_preview:'Vorschau schließen',btn_preview:'Vorschau',btn_delete:'Löschen',
+  status_done:'Erledigt',status_wait:'Offen',confirm_del_log:'Log löschen: ',
+  wifi_title:'Automatischer WLAN-Scan',btn_scan:'Scannen',wifi_pass:'Passwort',btn_save_connect:'Speichern & verbinden',scanning:'Scanne...',saved:'Gespeichert!',
+  cfg_lang_card:'Sprache & Datenansicht',cfg_esp_lang:'ESP32 Web-UI & OLED Sprache',cfg_phone_lang:'Telefon-App Sprache (BLE-Sync)',cfg_layout:'Anruflisten-Layout (ESP32 & Telefon)',btn_apply_both:'ESP32-Sprache für beide übernehmen',
+  cfg_title:'Gerät, Oberfläche, Zeitzone (DST) & Auto-Erledigt',cfg_ble_name:'BLE-Gerätename',cfg_dns_host:'DNS-Hostname (.local)',cfg_tz:'Zeitzone (Auto-Sommerzeit)',cfg_tz_rule:'POSIX TZ-Regel',
+  tz_cet:'Mitteleuropa (CET/CEST DST)',tz_uk:'Großbritannien (GMT/BST DST)',tz_eet:'Osteuropa (EET/EEST DST)',tz_utc:'UTC (keine Sommerzeit)',tz_custom:'Benutzerdefiniert',
+  cfg_oled:'Kleines OLED-Display am C3',opt_off:'Deaktiviert',cfg_pins:'OLED I2C-Pins (SDA / SCL)',cfg_theme:'Design',opt_dark:'Dunkel',opt_light:'Hell',cfg_accent:'Akzentfarbe',
+  cfg_font:'Globale Schriftgröße:',cfg_delim:'CSV-Trennzeichen',opt_semi:'Semikolon (;)',opt_comma:'Komma (,)',cfg_autodone:'Auto-Erledigt wenn Dauer über:',
+  cfg_rst_prompt:'Boot-Reset: Wartezeit Taste (s)',cfg_rst_hold:'Boot-Reset: Haltezeit Taste (s)',cfg_rst_pin:'Reset-Taster GPIO-Pin (Standard 9 = BOOT)',
+  cfg_rst_desc:'Beim Neustart zeigt der Bildschirm die Aufforderung (Standard 3s). Gedrückt halten zählt herunter (Standard 5s) und löscht beim Loslassen Speicher und Einstellungen.',
+  btn_save_cfg:'Einstellungen speichern',bk_title:'Backup, Wiederherstellung & Werkseinstellungen',bk_download:'Backup herunterladen (.json)',bk_restore:'Wiederherstellen',bk_reset:'Alles zurücksetzen & Speicher löschen',
+  dial_sending:'Sende Anruf ans Telefon: ',dial_sent:'Rufe am Telefon an: ',dial_no_ble:'Telefon nicht per BLE verbunden',dial_try_tel:'Lokalen Anruf (tel:) versuchen?',
+  hang_sending:'Beende Anruf am Telefon...',hang_sent:'Anruf beendet.',err_conn:'ESP32-Verbindungsfehler',
+  reset_c1:'Bestätigung 1/2: Alle Einstellungen, WLAN-Daten und CSV-Logs auf dem ESP32-C3 löschen?',
+  reset_c2:'Letzte Warnung 2/2: Alle Daten im ESP32-Speicher werden UNWIDERRUFLICH gelöscht. Fortfahren?',
+  reset_done:'ESP32-C3 wird zurückgesetzt und startet neu.',calls_word:'Anrufe',ui_synced:'Aktualisiert!'
+},
+hr:{
+  nav_board:'Pregled poziva',nav_sms:'SMS Prosljeđivanje',nav_logs:'CSV Zapisi',nav_wifi:'WiFi veza',nav_settings:'Postavke & Backup',
+  lbl_date:'Datum:',ph_search:'Traži broj ili ime...',btn_export:'Izvezi CSV (Excel)',btn_refresh:'Osvježi',btn_hangup_bar:'✕ Prekini poziv',
+  opt_portrait:'Gore / Dolje',opt_landscape:'Usporedno (2 stupca)',opt_auto:'Automatski',
+  opt_portrait_full:'Okomito (Aktivni gore / Završeno dolje)',opt_landscape_full:'Vodoravno (Usporedno 2 stupca)',opt_auto_full:'Automatski (po širini ekrana)',
+  pane_todo:'Potrebno nazvati',pane_done:'Završeno (sivo)',th_number:'Broj',th_caller:'Pozivatelj',th_type:'Vrsta',th_time:'Vrijeme',th_dur:'Trajanje',th_called_at:'Nazvano u',
+  th_sender:'Pošiljatelj',th_target:'Ciljni br.',th_msg:'Poruka',th_status:'Status',
+  type_missed:'Propušten',type_outgoing:'Odlazni',type_incoming:'Dolazni',
+  btn_call:'📞 Nazovi',btn_hangup:'✕ Prekini',
+  empty_todo:'Nema poziva na čekanju.',empty_done:'Nema označenih poziva.',empty_logs:'Nema zapisa.',empty_log_day:'Nema zapisa za taj dan.',empty_sms:'Još nema proslijeđenih SMS poruka.',
+  sms_title:'Automatsko prosljeđivanje SMS-a (Telefon ↔ ESP32-C3)',sms_desc:'Kada je uključeno i telefon primi SMS, KlicLink ga automatski prosljeđuje na ciljni broj. Promjene se odmah šalju na telefon putem BLE-a.',
+  sms_enable:'Uključi SMS prosljeđivanje',sms_inc_sender:'Uključi pošiljatelja u tekst SMS-a',sms_target:'Ciljni telefonski broj',sms_filter:'Filter riječi ili brojeva (neobavezno, zarezom)',ph_sms_filter:'npr. kod, račun, +38591',
+  sms_save:'Spremi i pošalji na telefon',sms_test:'Pošalji testni SMS',sms_logs_title:'Zadnje proslijeđene SMS poruke',
+  sms_err_num:'Unesite ciljni broj!',sms_saved:'Spremljeno i poslano na telefon!',sms_err_test:'Prvo unesite ciljni broj za testni SMS!',sms_sending_test:'Šaljem testni SMS putem telefona...',sms_sent_test:'Testni SMS poslan na telefon.',
+  sms_ok:'Poslano',sms_fail:'Greška',
+  logs_title:'Dnevne CSV datoteke na ESP32-C3',log_preview:'Pregled zapisa',btn_close_preview:'Zatvori pregled',btn_preview:'Pregled',btn_delete:'Obriši',
+  status_done:'Završeno',status_wait:'Čeka',confirm_del_log:'Obrisati zapis ',
+  wifi_title:'Automatsko WiFi skeniranje',btn_scan:'Skeniraj',wifi_pass:'Lozinka',btn_save_connect:'Spremi i poveži',scanning:'Skeniram...',saved:'Spremljeno!',
+  cfg_lang_card:'Jezik i Prikaz podataka',cfg_esp_lang:'Jezik ESP32 sučelja i OLED-a',cfg_phone_lang:'Jezik telefonske aplikacije (BLE)',cfg_layout:'Raspored liste poziva (ESP32 i Telefon)',btn_apply_both:'Primijeni ESP32 jezik na oboje',
+  cfg_title:'Uređaj, Sučelje, Vremenska zona (DST) i Auto-završeno',cfg_ble_name:'BLE Ime uređaja',cfg_dns_host:'DNS Hostname (.local)',cfg_tz:'Vremenska zona (auto DST)',cfg_tz_rule:'POSIX TZ pravilo',
+  tz_cet:'Srednja Europa (CET/CEST DST)',tz_uk:'Ujedinjeno Kraljevstvo (GMT/BST DST)',tz_eet:'Istočna Europa (EET/EEST DST)',tz_utc:'UTC (bez pomicanja sata)',tz_custom:'Prilagođeno (ispod)',
+  cfg_oled:'Mali OLED zaslon na C3',opt_off:'Isključen',cfg_pins:'OLED I2C Pinovi (SDA / SCL)',cfg_theme:'Tema sučelja',opt_dark:'Tamna',opt_light:'Svijetla',cfg_accent:'Boja naglaska',
+  cfg_font:'Veličina fonta za cijelo sučelje:',cfg_delim:'CSV razdjelnik',opt_semi:'Točka-zarez (;)',opt_comma:'Zarez (,)',cfg_autodone:'Automatski označi završeno ako traje više od:',
+  cfg_rst_prompt:'Reset pri pokretanju: čekanje tipke (s)',cfg_rst_hold:'Reset pri pokretanju: držanje tipke (s)',cfg_rst_pin:'GPIO pin tipke za reset (zadano 9 = BOOT)',
+  cfg_rst_desc:'Pri restartu ESP32 prikazuje upit i čeka zadani broj sekundi (zadano 3s). Držanjem tipke odbrojava (zadano 5s), zatim briše postavke i memoriju.',
+  btn_save_cfg:'Spremi postavke',bk_title:'Backup, Obnova & Tvornički reset',bk_download:'Preuzmi Backup (.json)',bk_restore:'Obnovi',bk_reset:'Resetiraj sve i očisti memoriju',
+  dial_sending:'Šaljem poziv na telefon: ',dial_sent:'Zovem na telefonu: ',dial_no_ble:'Telefon nije povezan preko BLE-a',dial_try_tel:'Želite li pokušati lokalni poziv (tel:)?',
+  hang_sending:'Prekidam poziv na telefonu...',hang_sent:'Poziv prekinut.',err_conn:'Greška veze s ESP32',
+  reset_c1:'Potvrda 1/2: Stvarno obrisati sve postavke, WiFi podatke i CSV zapise na ESP32-C3?',
+  reset_c2:'Zadnje upozorenje 2/2: Svi podaci u ESP32 memoriji bit će TRAJNO obrisani. Nastaviti?',
+  reset_done:'ESP32-C3 se resetira i ponovo pokreće.',calls_word:'poziva',ui_synced:'Ažurirano!'
+}};
+let allCalls=[],timer=null,clockOffsetMs=0,curLang='en',curPhoneLang='en',curLayout='portrait',gCallActive=false;
+function T(k){return (I18N[curLang]||I18N.en)[k]||I18N.en[k]||k;}
+function applyLang(l){
+  curLang=I18N[l]?l:'en';
+  document.documentElement.lang=curLang;
+  const h=document.getElementById('hdrLang');if(h)h.value=curLang;
+  const cl=document.getElementById('cfgLang');if(cl)cl.value=curLang;
+  document.querySelectorAll('[data-i18n]').forEach(el=>{
+    const v=T(el.getAttribute('data-i18n'));
+    if(v)el.textContent=v;
+  });
+  document.querySelectorAll('[data-i18n-ph]').forEach(el=>{
+    const v=T(el.getAttribute('data-i18n-ph'));
+    if(v)el.placeholder=v;
+  });
+  updateCallActiveUi();
+  renderTables();
+}
+function applyLayout(lay){
+  curLayout=(lay==='landscape'||lay==='auto')?lay:'portrait';
+  const sp=document.getElementById('callsSplit');
+  if(sp){sp.className='split layout-'+curLayout;}
+  const bl=document.getElementById('barLayout');if(bl)bl.value=curLayout;
+  const cl=document.getElementById('cfgLayout');if(cl)cl.value=curLayout;
+}
+function updateCallActiveUi(){
+  const hb=document.getElementById('hangBarBtn');
+  if(hb){hb.style.display=gCallActive?'inline-block':'none';hb.textContent=T('btn_hangup_bar');}
+}
 function todayISO(){const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10);}
 document.getElementById('datePick').value=todayISO();
 function tickClock(){
@@ -1397,15 +1930,27 @@ function syncAutoDoneInput(v){
 function showTab(id,btn){
   document.querySelectorAll('.section').forEach(s=>s.classList.remove('active'));
   document.getElementById('tab-'+id).classList.add('active');
-  document.querySelectorAll('header .btn').forEach(b=>b.classList.remove('primary'));
+  document.querySelectorAll('header .nav .btn').forEach(b=>b.classList.remove('primary'));
   if(btn)btn.classList.add('primary');
   if(id==='logs')loadLogs();if(id==='wifi')scanWifi();if(id==='sms')loadSmsLogs();
 }
 function fmtDur(s){return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');}
-function typeBadge(t){if(t==='missed')return '<span class="type-tag t-missed">Zgrešen</span>';if(t==='outgoing')return '<span class="type-tag t-outgoing">Narejen</span>';return '<span class="type-tag t-incoming">Prejet</span>';}
+function typeBadge(t){if(t==='missed')return '<span class="type-tag t-missed">'+T('type_missed')+'</span>';if(t==='outgoing')return '<span class="type-tag t-outgoing">'+T('type_outgoing')+'</span>';return '<span class="type-tag t-incoming">'+T('type_incoming')+'</span>';}
+async function pollState(){
+  try{
+    const r=await fetch('/api/state');const st=await r.json();
+    let needRender=false;
+    if(typeof st.callActive==='boolean'&&st.callActive!==gCallActive){gCallActive=st.callActive;updateCallActiveUi();needRender=true;}
+    if(st.lang&&st.lang!==curLang){applyLang(st.lang);needRender=false;}
+    if(st.phoneLang&&st.phoneLang!==curPhoneLang){curPhoneLang=st.phoneLang;const cp=document.getElementById('cfgPhoneLang');if(cp)cp.value=curPhoneLang;}
+    if(st.layout&&st.layout!==curLayout){applyLayout(st.layout);}
+    if(needRender)renderTables();
+  }catch(e){}
+}
 async function loadCalls(){
   const d=document.getElementById('datePick').value||todayISO();
   try{const r=await fetch('/api/calls?date='+encodeURIComponent(d));allCalls=await r.json();renderTables();}catch(e){}
+  pollState();
 }
 function escHtml(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 function renderTables(){
@@ -1413,54 +1958,84 @@ function renderTables(){
   const todo=allCalls.filter(c=>!c.calledBack&&(c.number.toLowerCase().includes(q)||c.name.toLowerCase().includes(q)));
   const done=allCalls.filter(c=>c.calledBack&&(c.number.toLowerCase().includes(q)||c.name.toLowerCase().includes(q)));
   document.getElementById('todoCount').textContent=todo.length;document.getElementById('doneCount').textContent=done.length;
-  const rowNum=(c)=>`<a class="tel" href="tel:${escHtml(c.number)}" data-num="${escHtml(c.number)}" data-name="${escHtml(c.name)}" onclick="return dialFromElem(this,event)">${escHtml(c.number)}</a><button type="button" class="dial-btn" data-num="${escHtml(c.number)}" data-name="${escHtml(c.name)}" onclick="dialFromElem(this,event)" title="Pokliči na telefonu">📞 Pokliči</button><button type="button" class="hang-btn" onclick="hangupCall(event)" title="Prekini klic na telefonu">✕ Prekini</button>`;
-  document.getElementById('todoBody').innerHTML=todo.length?todo.slice().reverse().map(c=>`<tr><td><input type="checkbox" class="cb" onchange="toggleCall('${escHtml(c.id)}',true)"></td><td class="mono">${rowNum(c)}</td><td class="caller">${escHtml(c.name)}</td><td>${typeBadge(c.type)}</td><td class="mono">${escHtml(c.datetime.slice(11))}</td><td class="mono">${fmtDur(c.duration)}</td></tr>`).join(''):'<tr><td colspan="6" class="empty">Ni čakajočih klicev.</td></tr>';
-  document.getElementById('doneBody').innerHTML=done.length?done.slice().reverse().map(c=>`<tr class="done-row"><td><input type="checkbox" class="cb" checked onchange="toggleCall('${escHtml(c.id)}',false)"></td><td class="mono">${rowNum(c)}</td><td class="caller">${escHtml(c.name)}</td><td>${typeBadge(c.type)}</td><td class="mono">${escHtml(c.datetime.slice(11))}</td><td class="mono">${escHtml(c.calledBackAt||'')}</td></tr>`).join(''):'<tr><td colspan="6" class="empty">Ni označenih klicev.</td></tr>';
+  const rowNum=(c)=>{
+    const btnCls=gCallActive?'hang-btn':'dial-btn';
+    const btnTxt=gCallActive?T('btn_hangup'):T('btn_call');
+    return `<a class="tel" href="tel:${escHtml(c.number)}" data-num="${escHtml(c.number)}" data-name="${escHtml(c.name)}" onclick="return dialFromElem(this,event)">${escHtml(c.number)}</a><button type="button" class="${btnCls}" data-num="${escHtml(c.number)}" data-name="${escHtml(c.name)}" onclick="toggleCallHangup(this,event)">${btnTxt}</button>`;
+  };
+  document.getElementById('todoBody').innerHTML=todo.length?todo.slice().reverse().map(c=>`<tr><td><input type="checkbox" class="cb" onchange="toggleCall('${escHtml(c.id)}',true)"></td><td class="mono">${rowNum(c)}</td><td class="caller">${escHtml(c.name)}</td><td>${typeBadge(c.type)}</td><td class="mono">${escHtml(c.datetime.slice(11))}</td><td class="mono">${fmtDur(c.duration)}</td></tr>`).join(''):`<tr><td colspan="6" class="empty">${T('empty_todo')}</td></tr>`;
+  document.getElementById('doneBody').innerHTML=done.length?done.slice().reverse().map(c=>`<tr class="done-row"><td><input type="checkbox" class="cb" checked onchange="toggleCall('${escHtml(c.id)}',false)"></td><td class="mono">${rowNum(c)}</td><td class="caller">${escHtml(c.name)}</td><td>${typeBadge(c.type)}</td><td class="mono">${escHtml(c.datetime.slice(11))}</td><td class="mono">${escHtml(c.calledBackAt||'')}</td></tr>`).join(''):`<tr><td colspan="6" class="empty">${T('empty_done')}</td></tr>`;
+}
+function toggleCallHangup(el,ev){
+  if(gCallActive)return hangupCall(ev);
+  return dialFromElem(el,ev);
 }
 async function dialFromElem(el,ev){
   if(ev)ev.preventDefault();
   const num=el.dataset.num||'';const name=el.dataset.name||'';
   if(!num)return false;
   const st=document.getElementById('statusInfo');
-  st.style.color='var(--accent)';st.textContent='Pošiljam klic na telefon: '+num+'...';
+  st.style.color='var(--accent)';st.textContent=T('dial_sending')+num+'...';
   try{
     const r=await fetch('/api/dial',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({num,name})});
     const res=await r.json();
-    if(res.ok){st.style.color='var(--ok)';st.textContent=res.msg||('Kličem '+num+' na telefonu');}
-    else{st.style.color='var(--err)';st.textContent=res.msg||'Telefon ni povezan preko BLE';if(confirm((res.msg||'Telefon ni povezan preko BLE.')+'\nŽelite poskusiti lokalno klicanje (tel:)?'))window.location.href='tel:'+num;}
-  }catch(e){st.style.color='var(--err)';st.textContent='Napaka povezave z ESP32';}
+    if(res.ok){gCallActive=true;updateCallActiveUi();renderTables();st.style.color='var(--ok)';st.textContent=T('dial_sent')+num;}
+    else{st.style.color='var(--err)';st.textContent=T('dial_no_ble');if(confirm(T('dial_no_ble')+'\n'+T('dial_try_tel')))window.location.href='tel:'+num;}
+  }catch(e){st.style.color='var(--err)';st.textContent=T('err_conn');}
   setTimeout(()=>{st.textContent='';},6000);
   return false;
 }
 async function hangupCall(ev){
   if(ev)ev.preventDefault();
   const st=document.getElementById('statusInfo');
-  st.style.color='var(--warn)';st.textContent='Prekinjam klic na telefonu...';
+  st.style.color='var(--warn)';st.textContent=T('hang_sending');
   try{
     const r=await fetch('/api/hangup',{method:'POST'});
     const res=await r.json();
+    if(res.ok){gCallActive=false;updateCallActiveUi();renderTables();}
     st.style.color=res.ok?'var(--ok)':'var(--err)';
-    st.textContent=res.msg||(res.ok?'Klic prekinjen.':'Napaka prekinitve');
-  }catch(e){st.style.color='var(--err)';st.textContent='Napaka povezave z ESP32';}
+    st.textContent=res.ok?T('hang_sent'):T('dial_no_ble');
+  }catch(e){st.style.color='var(--err)';st.textContent=T('err_conn');}
   setTimeout(()=>{st.textContent='';},5000);
+}
+async function pushUiSettings(payload){
+  try{
+    await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const m=document.getElementById('uiSyncMsg');
+    if(m){m.textContent=T('ui_synced');setTimeout(()=>{m.textContent='';},2200);}
+  }catch(e){}
+}
+function changeEspLang(val){applyLang(val);pushUiSettings({lang:val});}
+function changePhoneLang(val){curPhoneLang=val;const cp=document.getElementById('cfgPhoneLang');if(cp)cp.value=val;pushUiSettings({phoneLang:val});}
+function changeLayout(val){applyLayout(val);pushUiSettings({layout:val});}
+function applyBothLang(){
+  const val=document.getElementById('cfgLang').value||curLang;
+  applyLang(val);curPhoneLang=val;
+  const cp=document.getElementById('cfgPhoneLang');if(cp)cp.value=val;
+  pushUiSettings({lang:val,phoneLang:val});
 }
 async function toggleCall(id,done){const d=document.getElementById('datePick').value||todayISO();await fetch('/api/toggle?date='+encodeURIComponent(d)+'&id='+encodeURIComponent(id)+'&done='+(done?1:0),{method:'POST'});loadCalls();}
 function exportCsv(){window.location='/api/export?date='+encodeURIComponent(document.getElementById('datePick').value||todayISO());}
-async function loadLogs(){const r=await fetch('/api/logs');const files=await r.json();document.getElementById('logsList').innerHTML=files.length?files.map(f=>`<div class="wifi-item"><div><strong>${escHtml(f.name)}</strong> (${f.size} B)</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" onclick="previewLog('${escHtml(f.date)}')">Predogled</button><a class="btn primary" href="/api/export?date=${escHtml(f.date)}" style="text-decoration:none">CSV</a><button class="btn danger" onclick="delLog('${escHtml(f.date)}')">Izbriši</button></div></div>`).join(''):'<div class="empty">Ni logov.</div>';}
+async function loadLogs(){const r=await fetch('/api/logs');const files=await r.json();document.getElementById('logsList').innerHTML=files.length?files.map(f=>`<div class="wifi-item"><div><strong>${escHtml(f.name)}</strong> (${f.size} B)</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" onclick="previewLog('${escHtml(f.date)}')">${T('btn_preview')}</button><a class="btn primary" href="/api/export?date=${escHtml(f.date)}" style="text-decoration:none">CSV</a><button class="btn danger" onclick="delLog('${escHtml(f.date)}')">${T('btn_delete')}</button></div></div>`).join(''):`<div class="empty">${T('empty_logs')}</div>`;}
 async function previewLog(d){
   try{
     const r=await fetch('/api/calls?date='+encodeURIComponent(d));const rows=await r.json();
-    document.getElementById('logPreviewTitle').textContent='Predogled loga: '+d+' ('+rows.length+' klicev)';
-    document.getElementById('logPreviewBody').innerHTML=rows.length?rows.slice().reverse().map(c=>`<tr><td class="mono">${escHtml(c.datetime)}</td><td class="mono"><a class="tel" href="tel:${escHtml(c.number)}" data-num="${escHtml(c.number)}" data-name="${escHtml(c.name)}" onclick="return dialFromElem(this,event)">${escHtml(c.number)}</a></td><td class="caller">${escHtml(c.name)}</td><td>${typeBadge(c.type)}</td><td class="mono">${fmtDur(c.duration)}</td><td>${c.calledBack?('<span class="type-tag t-outgoing">Opravljeno</span> '+(c.calledBackAt?escHtml(c.calledBackAt):'')):'<span class="type-tag t-missed">Čaka</span>'}</td></tr>`).join(''):'<tr><td colspan="6" class="empty">Datoteka za ta dan je prazna.</td></tr>';
+    document.getElementById('logPreviewTitle').textContent=T('log_preview')+': '+d+' ('+rows.length+' '+T('calls_word')+')';
+    document.getElementById('logPreviewBody').innerHTML=rows.length?rows.slice().reverse().map(c=>`<tr><td class="mono">${escHtml(c.datetime)}</td><td class="mono"><a class="tel" href="tel:${escHtml(c.number)}" data-num="${escHtml(c.number)}" data-name="${escHtml(c.name)}" onclick="return dialFromElem(this,event)">${escHtml(c.number)}</a></td><td class="caller">${escHtml(c.name)}</td><td>${typeBadge(c.type)}</td><td class="mono">${fmtDur(c.duration)}</td><td>${c.calledBack?('<span class="type-tag t-outgoing">'+T('status_done')+'</span> '+(c.calledBackAt?escHtml(c.calledBackAt):'')):'<span class="type-tag t-missed">'+T('status_wait')+'</span>'}</td></tr>`).join(''):`<tr><td colspan="6" class="empty">${T('empty_log_day')}</td></tr>`;
     document.getElementById('logPreviewCard').style.display='block';
   }catch(e){}
 }
-async function delLog(d){if(!confirm('Izbrišem '+d+'?'))return;await fetch('/api/logs/delete?date='+encodeURIComponent(d),{method:'POST'});loadLogs();}
-async function scanWifi(){document.getElementById('wifiList').innerHTML='Skeniram...';const r=await fetch('/api/wifi/scan');const nets=await r.json();document.getElementById('wifiList').innerHTML=nets.map(n=>`<div class="wifi-item" onclick="document.getElementById('wifiSsid').value='${n.ssid.replace(/'/g,"\\'")}'"><div><strong>${n.ssid}</strong> ${n.enc?'🔒':'🔓'}</div><div class="mono">${n.rssi} dBm</div></div>`).join('');}
-async function saveWifi(){const ssid=document.getElementById('wifiSsid').value,pass=document.getElementById('wifiPass').value;const r=await fetch('/api/wifi/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid,pass})});const res=await r.json();document.getElementById('wifiMsg').textContent=res.msg||'Shranjeno!';}
+async function delLog(d){if(!confirm(T('confirm_del_log')+d+'?'))return;await fetch('/api/logs/delete?date='+encodeURIComponent(d),{method:'POST'});loadLogs();}
+async function scanWifi(){document.getElementById('wifiList').innerHTML=T('scanning');const r=await fetch('/api/wifi/scan');const nets=await r.json();document.getElementById('wifiList').innerHTML=nets.map(n=>`<div class="wifi-item" onclick="document.getElementById('wifiSsid').value='${n.ssid.replace(/'/g,"\\'")}'"><div><strong>${escHtml(n.ssid)}</strong> ${n.enc?'🔒':'🔓'}</div><div class="mono">${n.rssi} dBm</div></div>`).join('');}
+async function saveWifi(){const ssid=document.getElementById('wifiSsid').value,pass=document.getElementById('wifiPass').value;const r=await fetch('/api/wifi/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid,pass})});const res=await r.json();document.getElementById('wifiMsg').textContent=res.msg||T('saved');}
 async function loadSettings(){
   const r=await fetch('/api/settings');const s=await r.json();
   if(s.serverEpoch&&s.serverEpoch>1700000000){clockOffsetMs=(s.serverEpoch*1000)-Date.now();tickClock();}
+  if(typeof s.callActive==='boolean'){gCallActive=s.callActive;updateCallActiveUi();}
+  curPhoneLang=s.phoneLang||'en';
+  const cp=document.getElementById('cfgPhoneLang');if(cp)cp.value=curPhoneLang;
+  applyLayout(s.layout||'portrait');
+  applyLang(s.lang||'en');
   document.getElementById('cfgName').value=s.deviceName;document.getElementById('cfgHost').value=s.hostname||'kliclink';
   document.getElementById('cfgTz').value=s.tzPosix||'CET-1CEST,M3.5.0,M10.5.0/3';
   document.getElementById('cfgOled').value=s.oledMode||'72x40';document.getElementById('cfgSda').value=s.oledSda??5;document.getElementById('cfgScl').value=s.oledScl??6;
@@ -1483,10 +2058,10 @@ async function loadSettings(){
 }
 async function saveSmsSettings(){
   const body={smsFwdEnabled:document.getElementById('smsEnabled').checked,smsFwdNum:document.getElementById('smsTargetNum').value.trim(),smsIncludeSender:document.getElementById('smsIncludeSender').checked,smsFilter:document.getElementById('smsFilter').value.trim()};
-  if(body.smsFwdEnabled&&!body.smsFwdNum){document.getElementById('smsMsg').style.color='var(--err)';document.getElementById('smsMsg').textContent='Vnesite ciljno številko!';return;}
+  if(body.smsFwdEnabled&&!body.smsFwdNum){document.getElementById('smsMsg').style.color='var(--err)';document.getElementById('smsMsg').textContent=T('sms_err_num');return;}
   await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   document.getElementById('smsMsg').style.color='var(--ok)';
-  document.getElementById('smsMsg').textContent='Shranjeno in poslano na telefon!';
+  document.getElementById('smsMsg').textContent=T('sms_saved');
   setTimeout(()=>{document.getElementById('smsMsg').textContent='';},3500);
 }
 async function sendTestSms(){
@@ -1494,35 +2069,35 @@ async function sendTestSms(){
   const inc=document.getElementById('smsIncludeSender').checked;
   const flt=document.getElementById('smsFilter').value.trim();
   const msgEl=document.getElementById('smsMsg');
-  if(!num){msgEl.style.color='var(--err)';msgEl.textContent='Najprej vnesite ciljno številko za testni SMS!';return;}
-  msgEl.style.color='var(--accent)';msgEl.textContent='Pošiljam testni SMS prek telefona...';
+  if(!num){msgEl.style.color='var(--err)';msgEl.textContent=T('sms_err_test');return;}
+  msgEl.style.color='var(--accent)';msgEl.textContent=T('sms_sending_test');
   try{
     const r=await fetch('/api/sms_test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({num,inc,flt})});
     const res=await r.json();
     msgEl.style.color=res.ok?'var(--ok)':'var(--err)';
-    msgEl.textContent=res.msg||'Testni SMS poslan na telefon.';
+    msgEl.textContent=res.ok?T('sms_sent_test'):(res.msg||T('dial_no_ble'));
     if(res.ok)setTimeout(loadSmsLogs,2500);
-  }catch(e){msgEl.style.color='var(--err)';msgEl.textContent='Napaka povezave z ESP32.';}
+  }catch(e){msgEl.style.color='var(--err)';msgEl.textContent=T('err_conn');}
 }
 async function loadSmsLogs(){
   try{
     const r=await fetch('/api/sms_logs');const items=await r.json();
-    document.getElementById('smsLogBody').innerHTML=items.length?items.map(x=>`<tr><td class="mono">${escHtml(x.datetime)}</td><td>${escHtml(x.sender)}</td><td class="mono">${escHtml(x.target)}</td><td>${escHtml(x.preview)}</td><td>${x.ok?'<span class="type-tag t-outgoing">Poslano</span>':'<span class="type-tag t-missed">Napaka</span>'}</td></tr>`).join(''):'<tr><td colspan="5" class="empty">Še ni posredovanih SMS sporočil.</td></tr>';
+    document.getElementById('smsLogBody').innerHTML=items.length?items.map(x=>`<tr><td class="mono">${escHtml(x.datetime)}</td><td>${escHtml(x.sender)}</td><td class="mono">${escHtml(x.target)}</td><td>${escHtml(x.preview)}</td><td>${x.ok?'<span class="type-tag t-outgoing">'+T('sms_ok')+'</span>':'<span class="type-tag t-missed">'+T('sms_fail')+'</span>'}</td></tr>`).join(''):`<tr><td colspan="5" class="empty">${T('empty_sms')}</td></tr>`;
   }catch(e){}
 }
 async function saveSettings(){
   const rp=parseInt(cfgRstPrompt.value);const rh=parseInt(cfgRstHold.value);const rpin=parseInt(cfgRstPin.value);
   const fsc=parseInt(cfgFontScale.value)||100;const ads=parseInt(cfgAutoDoneSec.value)||120;
-  const body={deviceName:cfgName.value,hostname:cfgHost.value,tzPosix:cfgTz.value,oledMode:cfgOled.value,oledSda:parseInt(cfgSda.value)||5,oledScl:parseInt(cfgScl.value)||6,theme:cfgTheme.value,accent:cfgAccent.value,fontScale:fsc,csvDelim:cfgDelim.value,autoDoneEnabled:cfgAutoDoneEn.checked,autoDoneSec:Math.min(300,Math.max(1,ads)),resetPromptSec:isNaN(rp)?3:rp,resetHoldSec:isNaN(rh)?5:rh,resetPin:isNaN(rpin)?9:rpin};
+  const body={deviceName:cfgName.value,hostname:cfgHost.value,tzPosix:cfgTz.value,oledMode:cfgOled.value,oledSda:parseInt(cfgSda.value)||5,oledScl:parseInt(cfgScl.value)||6,theme:cfgTheme.value,accent:cfgAccent.value,fontScale:fsc,csvDelim:cfgDelim.value,lang:cfgLang.value,phoneLang:cfgPhoneLang.value,layout:cfgLayout.value,autoDoneEnabled:cfgAutoDoneEn.checked,autoDoneSec:Math.min(300,Math.max(1,ads)),resetPromptSec:isNaN(rp)?3:rp,resetHoldSec:isNaN(rh)?5:rh,resetPin:isNaN(rpin)?9:rpin};
   await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  loadSettings();cfgMsg.textContent='Shranjeno!';setTimeout(()=>cfgMsg.textContent='',2500);
+  loadSettings();cfgMsg.textContent=T('saved');setTimeout(()=>cfgMsg.textContent='',2500);
 }
 async function restoreBackup(){const f=restoreFile.files[0];if(!f)return;await fetch('/api/restore',{method:'POST',headers:{'Content-Type':'application/json'},body:await f.text()});loadSettings();}
 async function factoryReset(){
-  if(!confirm('Potrditev 1/2: Res želite izbrisati vse nastavitve, WiFi podatke in CSV dnevnike na ESP32-C3?'))return;
-  if(!confirm('Zadnje opozorilo 2/2: Vsi podatki v pomnilniku ESP32 bodo NEPOVRATNO izbrisani. Nadaljujem?'))return;
+  if(!confirm(T('reset_c1')))return;
+  if(!confirm(T('reset_c2')))return;
   await fetch('/api/factory_reset',{method:'POST'});
-  alert('ESP32-C3 se ponastavlja in bo ponovno zagnan.');
+  alert(T('reset_done'));
 }
 loadSettings().then(loadCalls);
 </script></body></html>)rawliteral";
@@ -1574,11 +2149,13 @@ void handleApiExport() {
   loadCallsForDate(dateStr);
   String d = cfgCsvDelim;
   String csv = "\xEF\xBB\xBF";
-  csv += "ID" + d + "Cas" + d + "Stevilka" + d + "Ime" + d + "Vrsta" + d + "Trajanje(s)" + d + "Poklicano" + d + "Cas povratnega\r\n";
+  csv += getEspText("csv_header");
+  if (d != ";") csv.replace(";", d);
+  csv += "\r\n";
   for (size_t i = 0; i < g_calls.size(); i++) {
     const CallRecord& r = g_calls[i];
-    String v = (r.type == "missed") ? "Zgresen" : (r.type == "outgoing" ? "Narejen" : "Prejet");
-    csv += r.id + d + r.datetime + d + r.number + d + r.name + d + v + d + String(r.duration) + d + (r.calledBack ? "DA" : "NE") + d + r.calledBackAt + "\r\n";
+    String v = (r.type == "missed") ? getEspText("type_missed") : (r.type == "outgoing" ? getEspText("type_outgoing") : getEspText("type_incoming"));
+    csv += r.id + d + r.datetime + d + r.number + d + r.name + d + v + d + String(r.duration) + d + (r.calledBack ? getEspText("yes") : getEspText("no")) + d + r.calledBackAt + "\r\n";
   }
   server.sendHeader("Content-Disposition", "attachment; filename=\"kliclink_" + dateStr + ".csv\"");
   server.send(200, "text/csv; charset=utf-8", csv);
@@ -1640,12 +2217,28 @@ void handleWifiSave() {
   String body = server.arg("plain");
   String ssid = extractJsonStr(body, "ssid");
   ssid.trim();
-  if (!ssid.length()) { server.send(400, "application/json", "{\"ok\":false,\"msg\":\"Manjka SSID\"}"); return; }
+  if (!ssid.length()) { server.send(400, "application/json; charset=utf-8", "{\"ok\":false,\"msg\":\"" + jsonEscape(getEspText("missing_ssid")) + "\"}"); return; }
   cfgWifiSsid = ssid;
   cfgWifiPass = extractJsonStr(body, "pass");
   saveConfig();
-  server.send(200, "application/json", "{\"ok\":true,\"msg\":\"WiFi shranjen! Ponovni zagon ESP32...\"}");
-  scheduleRestart("WIFI SHRANJEN", ssid, 800);
+  server.send(200, "application/json; charset=utf-8", "{\"ok\":true,\"msg\":\"" + jsonEscape(getEspText("wifi_saved_reboot")) + "\"}");
+  scheduleRestart(getOledText("wifi_saved"), ssid, 800);
+}
+
+void handleApiState() {
+  markWebClientActivity();
+  refreshTodayStatsCache(false);
+  String j = "{";
+  j += "\"callActive\":" + String(g_callActive ? "true" : "false") + ",";
+  j += "\"lang\":\"" + jsonEscape(cfgLang) + "\",";
+  j += "\"phoneLang\":\"" + jsonEscape(cfgPhoneLang) + "\",";
+  j += "\"layout\":\"" + jsonEscape(cfgLayout) + "\",";
+  j += "\"pending\":" + String(cachedPending) + ",";
+  j += "\"done\":" + String(cachedDone) + ",";
+  j += "\"bleOk\":" + String(bleClientConnected ? "true" : "false") + ",";
+  j += "\"t\":\"" + jsonEscape(currentTimeShort()) + "\"";
+  j += "}";
+  server.send(200, "application/json; charset=utf-8", j);
 }
 
 void handleGetSettings() {
@@ -1682,6 +2275,10 @@ void handleGetSettings() {
   j += "\"fontSize\":\"" + jsonEscape(cfgFontSize) + "\",";
   j += "\"fontScale\":" + String(cfgFontScale) + ",";
   j += "\"csvDelim\":\"" + jsonEscape(cfgCsvDelim) + "\",";
+  j += "\"lang\":\"" + jsonEscape(cfgLang) + "\",";
+  j += "\"phoneLang\":\"" + jsonEscape(cfgPhoneLang) + "\",";
+  j += "\"layout\":\"" + jsonEscape(cfgLayout) + "\",";
+  j += "\"callActive\":" + String(g_callActive ? "true" : "false") + ",";
   j += "\"refreshMs\":" + String(cfgRefreshMs) + ",";
   j += "\"resetPin\":" + String(cfgResetPin) + ",";
   j += "\"resetPromptSec\":" + String(cfgResetPromptSec) + ",";
@@ -1702,6 +2299,8 @@ void handlePostSettings() {
   String s;
   bool smsChanged = false;
   bool autoDoneChanged = false;
+  bool uiChanged = false;
+  bool hasPhoneLang = false;
   bool rebootNeeded = false;
   s = extractJsonStr(body, "deviceName"); if (s.length() && s != cfgDeviceName) { cfgDeviceName = s; rebootNeeded = true; }
   s = extractJsonStr(body, "hostname"); if (s.length() && s != cfgHostname) { cfgHostname = s; rebootNeeded = true; }
@@ -1739,6 +2338,24 @@ void handlePostSettings() {
     cfgSmsFilter = extractJsonStr(body, "smsFilter");
     smsChanged = true;
   }
+  s = extractJsonStr(body, "lang"); s.trim(); s.toLowerCase();
+  if (s == "en" || s == "sl" || s == "de" || s == "hr") {
+    cfgLang = s;
+    uiChanged = true;
+  }
+  if (body.indexOf("\"phoneLang\"") >= 0) {
+    s = extractJsonStr(body, "phoneLang"); s.trim(); s.toLowerCase();
+    if (s == "en" || s == "sl" || s == "de" || s == "hr") {
+      cfgPhoneLang = s;
+      hasPhoneLang = true;
+      uiChanged = true;
+    }
+  }
+  s = extractJsonStr(body, "layout"); s.trim(); s.toLowerCase();
+  if (s == "portrait" || s == "landscape" || s == "auto") {
+    cfgLayout = s;
+    uiChanged = true;
+  }
   s = extractJsonStr(body, "theme"); if (s.length()) cfgTheme = s;
   s = extractJsonStr(body, "accent"); if (s.length()) cfgAccent = s;
   s = extractJsonStr(body, "fontSize"); if (s.length()) cfgFontSize = s;
@@ -1748,10 +2365,13 @@ void handlePostSettings() {
   saveConfig();
   applyTimezone();
   initOled();
-  setEspStatusBanner("Nastavitve OK", smsChanged ? "SMS posodob." : "Posodobljeno", true);
+  setEspStatusBanner(getOledText("settings_ok"), smsChanged ? "SMS OK" : (uiChanged ? (cfgLang + "/" + cfgLayout) : getOledText("updated")), true);
   updateOledDisplay();
   notifyBleStatus();
   notifyBleConfigJson(buildBleConfigJson());
+  if (uiChanged) {
+    notifyBleConfigJson(buildBleUiConfigJson(hasPhoneLang));
+  }
   if (smsChanged) {
     notifyBleConfigJson(buildBleSmsConfigJson());
   }
@@ -1760,7 +2380,7 @@ void handlePostSettings() {
   }
   server.send(200, "application/json", rebootNeeded ? "{\"ok\":true,\"reboot\":true}" : "{\"ok\":true}");
   if (rebootNeeded) {
-    scheduleRestart("NASTAVITVE OK", "Restart...", 750);
+    scheduleRestart(getOledText("settings_ok"), getOledText("rebooting"), 750);
   }
 }
 
@@ -1797,11 +2417,11 @@ void handleRestore() {
   if (f) { f.print(body); f.close(); }
   loadConfig();
   initOled();
-  setEspStatusBanner("Backup OK", "Restart...", true);
+  setEspStatusBanner(getOledText("backup_ok"), getOledText("rebooting"), true);
   updateOledDisplay();
   notifyBleStatus();
   server.send(200, "application/json", "{\"ok\":true}");
-  scheduleRestart("BACKUP OK", "Restart...", 750);
+  scheduleRestart(getOledText("backup_ok"), getOledText("rebooting"), 750);
 }
 
 void handleFactoryReset() {
@@ -1817,31 +2437,35 @@ void handleApiDial() {
   String name = server.hasArg("name") ? server.arg("name") : extractJsonStr(body, "name");
   num.trim();
   if (!num.length()) {
-    server.send(400, "application/json; charset=utf-8", "{\"ok\":false,\"msg\":\"Manjka telefonska stevilka.\"}");
+    server.send(400, "application/json; charset=utf-8", "{\"ok\":false,\"msg\":\"" + jsonEscape(getEspText("missing_num")) + "\"}");
     return;
   }
   if (!bleClientConnected) {
-    server.send(200, "application/json; charset=utf-8", "{\"ok\":false,\"msg\":\"Telefon ni povezan preko BLE z ESP32-C3!\"}");
+    server.send(200, "application/json; charset=utf-8", "{\"ok\":false,\"msg\":\"" + jsonEscape(getEspText("no_ble")) + "\"}");
     return;
   }
   String payload = "{\"ev\":\"dial\",\"num\":\"" + jsonEscape(num) + "\",\"name\":\"" + jsonEscape(name) + "\"}";
+  g_callActive = true;
   notifyBleConfigJson(payload);
-  lastCallerBanner = "Klic:" + num;
-  setEspStatusBanner("KLICAM", num, true);
+  notifyBleStatus();
+  lastCallerBanner = num;
+  setEspStatusBanner(getOledText("call_active"), num, true);
   updateOledDisplay();
-  server.send(200, "application/json; charset=utf-8", "{\"ok\":true,\"msg\":\"Klic poslan na telefon: " + jsonEscape(num) + "\"}");
+  server.send(200, "application/json; charset=utf-8", "{\"ok\":true,\"msg\":\"" + jsonEscape(getEspText("dial_sent_prefix") + num) + "\"}");
 }
 
 void handleApiHangup() {
   markWebClientActivity();
   if (!bleClientConnected) {
-    server.send(200, "application/json; charset=utf-8", "{\"ok\":false,\"msg\":\"Telefon ni povezan preko BLE z ESP32-C3!\"}");
+    server.send(200, "application/json; charset=utf-8", "{\"ok\":false,\"msg\":\"" + jsonEscape(getEspText("no_ble")) + "\"}");
     return;
   }
+  g_callActive = false;
   notifyBleConfigJson("{\"ev\":\"hangup\"}");
-  setEspStatusBanner("PREKINJAM", "Klic prekinjen", true);
+  notifyBleStatus();
+  setEspStatusBanner(getOledText("hangup"), getOledText("call_ended"), true);
   updateOledDisplay();
-  server.send(200, "application/json; charset=utf-8", "{\"ok\":true,\"msg\":\"Ukaz za prekinitev klica poslan na telefon.\"}");
+  server.send(200, "application/json; charset=utf-8", "{\"ok\":true,\"msg\":\"" + jsonEscape(getEspText("hangup_sent")) + "\"}");
 }
 
 void handleApiSmsTest() {
@@ -1853,11 +2477,11 @@ void handleApiSmsTest() {
   bool inc = extractJsonBool(body, "inc", cfgSmsIncludeSender);
   String flt = extractJsonStr(body, "flt");
   if (!num.length()) {
-    server.send(400, "application/json; charset=utf-8", "{\"ok\":false,\"msg\":\"Vnesite ciljno številko za testni SMS!\"}");
+    server.send(400, "application/json; charset=utf-8", "{\"ok\":false,\"msg\":\"" + jsonEscape(getEspText("sms_test_missing_num")) + "\"}");
     return;
   }
   if (!bleClientConnected) {
-    server.send(200, "application/json; charset=utf-8", "{\"ok\":false,\"msg\":\"Telefon ni povezan preko BLE z ESP32-C3!\"}");
+    server.send(200, "application/json; charset=utf-8", "{\"ok\":false,\"msg\":\"" + jsonEscape(getEspText("no_ble")) + "\"}");
     return;
   }
   String payload = "{\"ev\":\"test_sms\",\"num\":\"" + jsonEscape(num) +
@@ -1866,15 +2490,15 @@ void handleApiSmsTest() {
   notifyBleConfigJson(payload);
   setEspStatusBanner("TEST SMS", num, true);
   updateOledDisplay();
-  server.send(200, "application/json; charset=utf-8", "{\"ok\":true,\"msg\":\"Testni SMS poslan telefonu za " + jsonEscape(num) + "\"}");
+  server.send(200, "application/json; charset=utf-8", "{\"ok\":true,\"msg\":\"" + jsonEscape(getEspText("sms_test_sent_prefix") + num) + "\"}");
 }
 
 void processBleConfigCommand(const String& json) {
   String cmd = extractJsonStr(json, "cmd");
-  Serial.printf("[BLE-CFG] Ukaz: %s\n", cmd.c_str());
+  Serial.printf("[BLE-CFG] Cmd: %s\n", cmd.c_str());
 
   if (cmd == "wifi_scan") {
-    setEspStatusBanner("WiFi SKEN", "Iscem omrezja...", true);
+    setEspStatusBanner(getOledText("wifi_scan"), getOledText("wifi_scanning"), true);
     updateOledDisplay();
     int n = scanWifiSafe();
     String out = "{\"ev\":\"wifi\",\"nets\":[";
@@ -1893,22 +2517,22 @@ void processBleConfigCommand(const String& json) {
     if (n < 0) out += ",\"err\":" + String(n);
     out += "}";
     WiFi.scanDelete();
-    setEspStatusBanner("WiFi SKEN", String(added) + " omrezij", true);
+    setEspStatusBanner(getOledText("wifi_scan"), String(added) + getOledText("nets_suffix"), true);
     updateOledDisplay();
-    Serial.printf("[WiFi-BLE] Posiljam %d omrezij (%d B)\n", added, (int)out.length());
+    Serial.printf("[WiFi-BLE] Sending %d nets (%d B)\n", added, (int)out.length());
     notifyBleConfigJson(out);
   } else if (cmd == "wifi_set") {
     String ssid = extractJsonStr(json, "ssid");
     ssid.trim();
     if (!ssid.length()) {
-      notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":false,\"reboot\":false,\"msg\":\"SSID ne sme biti prazen.\"}");
+      notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":false,\"reboot\":false,\"msg\":\"" + jsonEscape(getEspText("ssid_empty")) + "\"}");
       return;
     }
     cfgWifiSsid = ssid;
     cfgWifiPass = extractJsonStr(json, "pass");
     saveConfig();
-    notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":true,\"msg\":\"WiFi shranjen! Ponovni zagon ESP32...\"}");
-    scheduleRestart("WIFI SHRANJEN", ssid, 950);
+    notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":true,\"msg\":\"" + jsonEscape(getEspText("wifi_saved_reboot")) + "\"}");
+    scheduleRestart(getOledText("wifi_saved"), ssid, 950);
   } else if (cmd == "set_reset") {
     int rp = (int)extractJsonLong(json, "pin", cfgResetPin);
     int rpr = (int)extractJsonLong(json, "promptSec", cfgResetPromptSec);
@@ -1918,8 +2542,8 @@ void processBleConfigCommand(const String& json) {
     if (rhl >= 1 && rhl <= 30) cfgResetHoldSec = rhl;
     saveConfig();
     notifyBleConfigJson(buildBleConfigJson());
-    notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":true,\"msg\":\"Casovniki shranjeni! Ponovni zagon ESP32...\"}");
-    scheduleRestart("RESET NAST.", "Restart...", 950);
+    notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":true,\"msg\":\"" + jsonEscape(getEspText("timers_saved_reboot")) + "\"}");
+    scheduleRestart(getOledText("reset_cfg"), getOledText("rebooting"), 950);
   } else if (cmd == "set_sms") {
     bool doReboot = extractJsonBool(json, "reboot", true);
     cfgSmsFwdEnabled = extractJsonBool(json, "en", cfgSmsFwdEnabled);
@@ -1929,11 +2553,11 @@ void processBleConfigCommand(const String& json) {
     saveConfig();
     notifyBleConfigJson(buildBleConfigJson());
     if (doReboot) {
-      notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":true,\"msg\":\"SMS nastavitve shranjene! Ponovni zagon ESP32...\"}");
-      scheduleRestart("SMS NAST.", "Restart...", 950);
+      notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":true,\"msg\":\"" + jsonEscape(getEspText("sms_saved_reboot")) + "\"}");
+      scheduleRestart(getOledText("sms_cfg"), getOledText("rebooting"), 950);
     } else {
-      notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":false,\"msg\":\"SMS nastavitve usklajene na ESP32.\"}");
-      setEspStatusBanner("SMS OK", cfgSmsFwdEnabled ? "Vklopljeno" : "Izklopljeno", true);
+      notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":false,\"msg\":\"" + jsonEscape(getEspText("sms_synced")) + "\"}");
+      setEspStatusBanner("SMS OK", cfgSmsFwdEnabled ? getOledText("enabled") : getOledText("disabled"), true);
       updateOledDisplay();
     }
   } else if (cmd == "set_auto_done") {
@@ -1942,8 +2566,9 @@ void processBleConfigCommand(const String& json) {
     if (ads >= 1 && ads <= 300) cfgAutoDoneSec = ads;
     saveConfig();
     notifyBleConfigJson(buildBleConfigJson());
-    notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":false,\"msg\":\"Samod. opravljeno nad " + String(cfgAutoDoneSec) + "s shranjeno.\"}");
-    setEspStatusBanner("AUTO OK", cfgAutoDoneEnabled ? (">" + String(cfgAutoDoneSec) + "s") : "Izklopljeno", true);
+    String ackMsg = getEspText("autodone_saved_prefix") + String(cfgAutoDoneSec) + getEspText("autodone_saved_suffix");
+    notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":false,\"msg\":\"" + jsonEscape(ackMsg) + "\"}");
+    setEspStatusBanner("AUTO OK", cfgAutoDoneEnabled ? (">" + String(cfgAutoDoneSec) + "s") : getOledText("disabled"), true);
     updateOledDisplay();
   } else if (cmd == "set_device") {
     String dev = extractJsonStr(json, "dev"); dev.trim();
@@ -1961,11 +2586,34 @@ void processBleConfigCommand(const String& json) {
     saveConfig();
     applyTimezone();
     notifyBleConfigJson(buildBleConfigJson());
-    notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":true,\"msg\":\"Nastavitve naprave shranjene! Ponovni zagon ESP32...\"}");
-    scheduleRestart("NAPRAVA NAST.", "Restart...", 950);
+    notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":true,\"msg\":\"" + jsonEscape(getEspText("device_saved_reboot")) + "\"}");
+    scheduleRestart(getOledText("dev_cfg"), getOledText("rebooting"), 950);
+  } else if (cmd == "set_ui") {
+    String l = extractJsonStr(json, "lang"); l.trim(); l.toLowerCase();
+    String pl = extractJsonStr(json, "phoneLang"); pl.trim(); pl.toLowerCase();
+    String lay = extractJsonStr(json, "layout"); lay.trim(); lay.toLowerCase();
+    bool changed = false;
+    if (l == "en" || l == "sl" || l == "de" || l == "hr") { cfgLang = l; changed = true; }
+    if (pl == "en" || pl == "sl" || pl == "de" || pl == "hr") { cfgPhoneLang = pl; changed = true; }
+    if (lay == "portrait" || lay == "landscape" || lay == "auto") { cfgLayout = lay; changed = true; }
+    if (changed) {
+      saveConfig();
+      setEspStatusBanner("UI OK", cfgLang + "/" + cfgLayout, true);
+      updateOledDisplay();
+      notifyBleStatus();
+      notifyBleConfigJson(buildBleConfigJson());
+    }
+    notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":false,\"msg\":\"UI OK (" + cfgLang + ")\"}");
+  } else if (cmd == "call_state") {
+    g_callActive = extractJsonBool(json, "active", g_callActive);
+    if (g_callActive) {
+      setEspStatusBanner(getOledText("call_active"), lastCallerBanner, true);
+    }
+    notifyBleStatus();
+    updateOledDisplay();
   } else if (cmd == "reboot") {
-    notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":true,\"msg\":\"Ponovni zagon ESP32-C3...\"}");
-    scheduleRestart("PONOVNI ZAGON", "ESP32-C3...", 750);
+    notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":true,\"msg\":\"" + jsonEscape(getEspText("reboot_ack")) + "\"}");
+    scheduleRestart(getOledText("rebooting"), "ESP32-C3...", 750);
   } else if (cmd == "sms_log") {
     String sender = extractJsonStr(json, "sender");
     String target = extractJsonStr(json, "target");
@@ -1973,7 +2621,7 @@ void processBleConfigCommand(const String& json) {
     long long ts = extractJsonLong(json, "ts", 0);
     bool ok = extractJsonBool(json, "ok", true);
     appendSmsLog(sender, target, preview, ts, ok);
-    setEspStatusBanner(ok ? "SMS poslan" : "SMS napaka", target, true);
+    setEspStatusBanner(ok ? getOledText("sms_sent") : getOledText("sms_err"), target, true);
     updateOledDisplay();
   } else if (cmd == "get_cfg") {
     hasClientConnected = true;
@@ -1981,7 +2629,7 @@ void processBleConfigCommand(const String& json) {
     notifyBleConfigJson(buildBleConfigJson());
     updateOledDisplay();
   } else if (cmd == "factory_reset") {
-    notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":true,\"msg\":\"Ponastavljam ESP32 in cistim spomin...\"}");
+    notifyBleConfigJson("{\"ev\":\"ack\",\"ok\":true,\"reboot\":true,\"msg\":\"" + jsonEscape(getEspText("factory_reset_ack")) + "\"}");
     delay(450);
     performFactoryResetAndRestart();
   }
@@ -2016,6 +2664,7 @@ void setup() {
   server.on("/api/logs/delete", HTTP_POST, handleApiLogsDelete);
   server.on("/api/wifi/scan", HTTP_GET, handleWifiScan);
   server.on("/api/wifi/save", HTTP_POST, handleWifiSave);
+  server.on("/api/state", HTTP_GET, handleApiState);
   server.on("/api/settings", HTTP_GET, handleGetSettings);
   server.on("/api/settings", HTTP_POST, handlePostSettings);
   server.on("/api/sms_logs", HTTP_GET, handleApiSmsLogs);
@@ -2045,7 +2694,7 @@ void loop() {
     applyTimezone();
     pendingTimeSync = 0;
     refreshTodayStatsCache(true);
-    setEspStatusBanner("Ura OK", currentTimeShort(), true);
+    setEspStatusBanner(getOledText("time_ok"), currentTimeShort(), true);
     notifyBleStatus();
     updateOledDisplay();
   }
@@ -2067,7 +2716,7 @@ void loop() {
       pkt.trim();
       if (pkt.length() > 0) {
         upsertCallFromJson(pkt);
-        setEspStatusBanner("NOV KLIC", lastCallerBanner, true);
+        setEspStatusBanner(getOledText("new_call"), lastCallerBanner, true);
       }
       bleStreamBuffer = bleStreamBuffer.substring(nlIdx + 1);
       nlIdx = bleStreamBuffer.indexOf('\n');

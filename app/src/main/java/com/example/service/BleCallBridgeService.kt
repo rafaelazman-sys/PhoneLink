@@ -18,11 +18,13 @@ import com.example.KlicLinkContainer
 import com.example.MainActivity
 import com.example.R
 import com.example.model.BleConnectionState
+import com.example.ui.i18n.AppStringsCatalog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class BleCallBridgeService : Service() {
@@ -46,7 +48,8 @@ class BleCallBridgeService : Service() {
             return START_NOT_STICKY
         }
 
-        val notif = buildNotification("Povezovanje in nadzor klicev aktivna")
+        val initialStrings = KlicLinkContainer.currentStrings()
+        val notif = buildNotification(initialStrings.notifServiceStarting)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
                 startForeground(
@@ -54,28 +57,42 @@ class BleCallBridgeService : Service() {
                     notif,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
                 )
-            } catch (_: SecurityException) {
+            } catch (_: Exception) {
                 stopSelf()
                 return START_NOT_STICKY
             }
         } else {
-            startForeground(NOTIFICATION_ID, notif)
+            try {
+                startForeground(NOTIFICATION_ID, notif)
+            } catch (_: Exception) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
         }
 
         KlicLinkContainer.syncCoordinator.startDialListener()
         KlicLinkContainer.syncCoordinator.startMonitoring()
 
         scope.launch {
-            KlicLinkContainer.bleManager.connectionState.collectLatest { state ->
+            combine(
+                KlicLinkContainer.bleManager.connectionState,
+                KlicLinkContainer.prefsRepo.settingsFlow
+            ) { state, settings ->
+                state to settings.appLanguage
+            }.collectLatest { (state, langCode) ->
+                KlicLinkContainer.currentLanguageCode = langCode
+                val str = AppStringsCatalog.forCode(langCode)
                 val text = when (state) {
-                    is BleConnectionState.Connected -> "Povezano z ${state.deviceName} (MTU ${state.mtu})"
-                    is BleConnectionState.Connecting -> "Povezovanje z ${state.deviceName}..."
-                    is BleConnectionState.Scanning -> "Iskanje ESP32-C3..."
-                    is BleConnectionState.Error -> "BLE napaka: ${state.message}"
-                    BleConnectionState.Disconnected -> "Čakanje na BLE povezavo z ESP32-C3"
+                    is BleConnectionState.Connected -> str.notifServiceConnected.format(state.deviceName, state.mtu)
+                    is BleConnectionState.Connecting -> str.notifServiceConnecting.format(state.deviceName)
+                    is BleConnectionState.Scanning -> str.notifServiceScanning
+                    is BleConnectionState.Error -> str.notifServiceError.format(state.message)
+                    BleConnectionState.Disconnected -> str.notifServiceWaiting
                 }
-                val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                mgr.notify(NOTIFICATION_ID, buildNotification(text))
+                runCatching {
+                    val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    mgr.notify(NOTIFICATION_ID, buildNotification(text))
+                }
             }
         }
 
@@ -140,13 +157,15 @@ class BleCallBridgeService : Service() {
             if (!hasConnectedDevicePermission(context)) {
                 return false
             }
-            val intent = Intent(context, BleCallBridgeService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
-            return true
+            return runCatching {
+                val intent = Intent(context, BleCallBridgeService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+                true
+            }.getOrDefault(false)
         }
 
         fun stop(context: Context) {

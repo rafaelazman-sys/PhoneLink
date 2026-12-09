@@ -245,12 +245,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun loadFirmwareAsset() {
         viewModelScope.launch(Dispatchers.IO) {
             val assets = getApplication<Application>().assets
+            val str = KlicLinkContainer.currentStrings()
             _firmwareCode.value = runCatching {
                 assets.open("esp32_c3_kliclink.ino").bufferedReader().use { it.readText() }
-            }.getOrDefault("// Napaka pri nalaganju esp32_c3_kliclink.ino")
+            }.getOrDefault(str.firmwareLoadError.format("esp32_c3_kliclink.ino"))
             _idfFirmwareCode.value = runCatching {
                 assets.open("esp32_c3_kliclink_idf4.c").bufferedReader().use { it.readText() }
-            }.getOrDefault("// Napaka pri nalaganju esp32_c3_kliclink_idf4.c")
+            }.getOrDefault(str.firmwareLoadError.format("esp32_c3_kliclink_idf4.c"))
         }
     }
 
@@ -415,8 +416,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (enabled) {
                 val started = runCatching { BleCallBridgeService.start(ctx) }.getOrDefault(false)
                 if (!started) {
-                    _remoteStatusMessage.value =
-                        "Stalna storitev se bo zagnala takoj po potrditvi dovoljenja za Bluetooth."
+                    _remoteStatusMessage.value = KlicLinkContainer.currentStrings().bgServicePendingPerm
                 }
             } else {
                 BleCallBridgeService.stop(ctx)
@@ -441,6 +441,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val clean = langCode.trim().lowercase()
             KlicLinkContainer.currentLanguageCode = clean
             prefsRepo.setAppLanguage(clean)
+            if (bleManager.hasConfigCharacteristic()) {
+                bleManager.saveUiConfig(phoneLang = clean)
+            }
         }
     }
 
@@ -454,7 +457,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val host = resolveTargetHost(hostOverride)
             val currentLayout = uiState.value.settings.viewLayout
-            EspHttpClient.saveUiPreferences(host, clean, currentLayout)
+            EspHttpClient.saveUiPreferences(host, lang = clean, layout = currentLayout)
         }
     }
 
@@ -468,21 +471,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val host = resolveTargetHost(hostOverride)
             val currentLang = uiState.value.settings.espLanguage
-            EspHttpClient.saveUiPreferences(host, currentLang, clean)
+            EspHttpClient.saveUiPreferences(host, lang = currentLang, layout = clean)
         }
     }
 
     fun saveAutoDoneConfig(enabled: Boolean, thresholdSec: Int, hostOverride: String = "") {
         val cleanSec = thresholdSec.coerceIn(1, 300)
         viewModelScope.launch {
+            val str = KlicLinkContainer.currentStrings()
             _isRemoteBusy.value = true
             prefsRepo.setAutoDoneConfig(enabled, cleanSec)
             if (bleManager.hasConfigCharacteristic()) {
                 val ok = bleManager.saveAutoDoneConfig(enabled, cleanSec)
                 _isRemoteBusy.value = false
                 if (ok) {
-                    _remoteStatusMessage.value =
-                        "Samod. opravljeno (${if (enabled) "nad ${cleanSec}s" else "izklopljeno"}) shranjeno na telefon in ESP32."
+                    val detail = if (enabled) "${cleanSec}s" else str.disabledLabel
+                    _remoteStatusMessage.value = str.autoDoneSavedBoth.format(detail)
                     return@launch
                 }
             }
@@ -490,9 +494,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = EspHttpClient.saveAutoDoneSettings(host, enabled, cleanSec)
             _isRemoteBusy.value = false
             res.onSuccess {
-                _remoteStatusMessage.value = "Samod. opravljeno shranjeno na ESP32 ($host)."
+                _remoteStatusMessage.value = str.autoDoneSavedEsp.format(host)
             }.onFailure {
-                _remoteStatusMessage.value = "Shranjeno lokalno na telefonu (ESP32 ni dosegljiv)."
+                _remoteStatusMessage.value = str.savedLocalEspUnreachable
             }
         }
     }
@@ -510,16 +514,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun scanEspWifi(hostOverride: String = "") {
         viewModelScope.launch {
+            val str = KlicLinkContainer.currentStrings()
             _httpWifiScanEmpty.value = false
             if (bleManager.hasConfigCharacteristic()) {
                 val ok = bleManager.requestWifiScan()
                 if (ok) {
-                    _remoteStatusMessage.value = "ESP32-C3 skenira bližnja WiFi omrežja prek BLE..."
+                    _remoteStatusMessage.value = str.wifiScanningBle
                     return@launch
                 }
             } else if (bleManager.connectionState.value is BleConnectionState.Connected) {
-                _remoteStatusMessage.value =
-                    "ESP32 ima starejšo kodo brez BLE WiFi storitve — posodobite esp32_c3_kliclink.ino."
+                _remoteStatusMessage.value = str.wifiOldFirmwareMsg
             }
             val host = resolveTargetHost(hostOverride)
             _isHttpWifiScanning.value = true
@@ -529,21 +533,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _httpWifiNetworks.value = list
                 _httpWifiScanEmpty.value = list.isEmpty()
                 _remoteStatusMessage.value = if (list.isEmpty()) {
-                    "ESP32 ni našel bližnjih WiFi omrežij ($host)."
+                    str.wifiNoneFound.format(host)
                 } else {
-                    "Najdenih ${list.size} WiFi omrežij ($host)"
+                    str.wifiFoundCount.format(list.size, host)
                 }
             }.onFailure { err ->
                 _remoteStatusMessage.value =
-                    "WiFi skeniranje ni uspelo: najprej povežite ESP32-C3 preko BLE (${err.message ?: "brez odziva"})"
+                    str.wifiScanFailed.format(err.message ?: str.noResponseShort)
             }
         }
     }
 
     fun saveEspWifi(ssid: String, password: String, hostOverride: String = "") {
+        val str = KlicLinkContainer.currentStrings()
         val cleanSsid = ssid.trim()
         if (cleanSsid.isEmpty()) {
-            _remoteStatusMessage.value = "Vnesite ime WiFi omrežja (SSID)."
+            _remoteStatusMessage.value = str.wifiEnterSsid
             return
         }
         viewModelScope.launch {
@@ -552,7 +557,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val ok = bleManager.saveEspWifi(cleanSsid, password)
                 _isRemoteBusy.value = false
                 if (ok) {
-                    _remoteStatusMessage.value = "WiFi '$cleanSsid' poslan na ESP32-C3 — ponovni zagon..."
+                    _remoteStatusMessage.value = str.wifiSentReboot.format(cleanSsid)
                     return@launch
                 }
             }
@@ -563,7 +568,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _remoteStatusMessage.value = msg
             }.onFailure { err ->
                 _remoteStatusMessage.value =
-                    "Shranjevanje WiFi ni uspelo ($host): ${err.message ?: "preverite povezavo"}"
+                    str.wifiSaveFailed.format(host, err.message ?: str.checkConnShort)
             }
         }
     }
@@ -576,14 +581,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             oledMode = config.oledMode.ifBlank { "72x40" }
         )
         viewModelScope.launch {
+            val str = KlicLinkContainer.currentStrings()
             _isRemoteBusy.value = true
             _httpDeviceConfig.value = normalized
             if (bleManager.hasConfigCharacteristic()) {
                 val ok = bleManager.saveEspDeviceConfig(normalized)
                 _isRemoteBusy.value = false
                 if (ok) {
-                    _remoteStatusMessage.value =
-                        "Nastavitve naprave (${normalized.hostname}.local) shranjene — ponovni zagon ESP32..."
+                    _remoteStatusMessage.value = str.deviceSavedReboot.format(normalized.hostname)
                     return@launch
                 }
             }
@@ -591,33 +596,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = EspHttpClient.saveDeviceSettings(host, normalized)
             _isRemoteBusy.value = false
             res.onSuccess {
-                _remoteStatusMessage.value = "Nastavitve naprave shranjene na ESP32 ($host)."
+                _remoteStatusMessage.value = str.deviceSavedHttp.format(host)
             }.onFailure { err ->
                 _remoteStatusMessage.value =
-                    "Shranjevanje naprave ni uspelo ($host): ${err.message ?: "ni povezave"}"
+                    str.deviceSaveFailed.format(host, err.message ?: str.noConnectionShort)
             }
         }
     }
 
     fun rebootEsp(hostOverride: String = "") {
         viewModelScope.launch {
+            val str = KlicLinkContainer.currentStrings()
             _isRemoteBusy.value = true
             if (bleManager.hasConfigCharacteristic()) {
                 val ok = bleManager.rebootEsp()
                 _isRemoteBusy.value = false
                 if (ok) {
-                    _remoteStatusMessage.value = "ESP32-C3 se ponovno zaganja..."
+                    _remoteStatusMessage.value = str.espRebootingMsg
                     return@launch
                 }
             }
             val host = resolveTargetHost(hostOverride)
             _isRemoteBusy.value = false
-            _remoteStatusMessage.value = "Za ponovni zagon prek telefona povežite ESP32 preko BLE ($host)."
+            _remoteStatusMessage.value = str.espConnectBleReboot.format(host)
         }
     }
 
     fun refreshEspStatus(hostOverride: String = "") {
         viewModelScope.launch {
+            val str = KlicLinkContainer.currentStrings()
             _isRemoteBusy.value = true
             var gotBle = false
             if (bleManager.connectionState.value is BleConnectionState.Connected) {
@@ -630,12 +637,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _httpEspStatus.value = remote.statusInfo
                     _httpResetConfig.value = remote.resetConfig
                     _httpDeviceConfig.value = remote.deviceConfig
-                    _remoteStatusMessage.value = "Status osvežen ($host)"
+                    _remoteStatusMessage.value = str.statusRefreshed.format(host)
                 }.onFailure {
-                    _remoteStatusMessage.value = "Status osvežen (BLE)."
+                    _remoteStatusMessage.value = str.statusRefreshed.format("BLE")
                 }
             } else {
-                _remoteStatusMessage.value = "Status ESP32-C3 osvežen."
+                _remoteStatusMessage.value = str.statusRefreshed.format("ESP32-C3 BLE")
             }
             _isRemoteBusy.value = false
         }
@@ -646,6 +653,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cleanPrompt = promptSec.coerceIn(0, 30)
         val cleanHold = holdSec.coerceIn(1, 30)
         viewModelScope.launch {
+            val str = KlicLinkContainer.currentStrings()
             _isRemoteBusy.value = true
             prefsRepo.setEspResetConfig(cleanPin, cleanPrompt, cleanHold)
             _httpResetConfig.value = EspResetConfig(cleanPin, cleanPrompt, cleanHold)
@@ -655,7 +663,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _isRemoteBusy.value = false
                 if (ok) {
                     _remoteStatusMessage.value =
-                        "Časovniki (${cleanPrompt}s/${cleanHold}s, GPIO$cleanPin) shranjeni — ponovni zagon ESP32..."
+                        str.resetTimersSavedReboot.format(cleanPrompt, cleanHold, cleanPin)
                     return@launch
                 }
             }
@@ -664,19 +672,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = EspHttpClient.saveResetSettings(host, cleanPin, cleanPrompt, cleanHold)
             _isRemoteBusy.value = false
             res.onSuccess {
-                _remoteStatusMessage.value =
-                    "Časovniki ponastavitve shranjeni na ESP32 ($host)."
+                _remoteStatusMessage.value = str.resetTimersSavedHttp.format(host)
             }.onFailure {
-                _remoteStatusMessage.value =
-                    "Shranjeno lokalno na telefonu; za prenos na ESP32 povežite BLE ali WiFi ($host)."
+                _remoteStatusMessage.value = str.savedLocalNeedLink.format(host)
             }
         }
     }
 
     fun saveSmsForwardConfig(config: SmsForwardConfig, hostOverride: String = "") {
+        val str = KlicLinkContainer.currentStrings()
         val cleanNumber = SmsForwarder.sanitizePhoneNumber(config.targetNumber)
         if (config.enabled && cleanNumber.isBlank()) {
-            _remoteStatusMessage.value = "Vnesite ciljno telefonsko številko za posredovanje SMS."
+            _remoteStatusMessage.value = str.smsEnterTarget
             return
         }
         val normalized = config.copy(
@@ -696,8 +703,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val ok = bleManager.saveSmsForwardConfig(normalized, rebootEsp = true)
                 _isRemoteBusy.value = false
                 if (ok) {
-                    _remoteStatusMessage.value =
-                        "SMS posredovanje shranjeno — ponovni zagon ESP32..."
+                    _remoteStatusMessage.value = str.smsSavedReboot
                     return@launch
                 }
             }
@@ -706,18 +712,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = EspHttpClient.saveSmsSettings(host, normalized)
             _isRemoteBusy.value = false
             res.onSuccess {
-                _remoteStatusMessage.value = "SMS posredovanje shranjeno na telefonu in ESP32 ($host)."
+                _remoteStatusMessage.value = str.smsSavedHttp.format(host)
             }.onFailure {
-                _remoteStatusMessage.value =
-                    "SMS nastavitve shranjene na telefonu (za prenos na ESP32 povežite BLE ali WiFi)."
+                _remoteStatusMessage.value = str.smsSavedLocalOnly
             }
         }
     }
 
     fun sendTestForwardedSms(config: SmsForwardConfig) {
+        val str = KlicLinkContainer.currentStrings()
         val cleanNumber = SmsForwarder.sanitizePhoneNumber(config.targetNumber)
         if (cleanNumber.isBlank()) {
-            _remoteStatusMessage.value = "Najprej vnesite ciljno telefonsko številko."
+            _remoteStatusMessage.value = str.smsEnterTarget
             return
         }
         val testCfg = config.copy(enabled = true, targetNumber = cleanNumber)
@@ -727,7 +733,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 SmsForwarder.forwardSms(
                     context = getApplication(),
                     sender = "+38641000000",
-                    body = "Testno sporočilo iz aplikacije KlicLink.",
+                    body = str.testSmsBody,
                     config = testCfg,
                     senderNameOverride = "KlicLink Test"
                 )
@@ -735,7 +741,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             syncCoordinator.recordSmsForward(
                 sender = "KlicLink Test",
                 target = cleanNumber,
-                preview = "Testno sporočilo iz aplikacije KlicLink.",
+                preview = str.testSmsBody,
                 success = res.forwarded,
                 detailMessage = res.message
             )
@@ -746,6 +752,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshEspSettingsViaHttp(hostOverride: String = "") {
         viewModelScope.launch {
+            val str = KlicLinkContainer.currentStrings()
             _isRemoteBusy.value = true
             val host = resolveTargetHost(hostOverride)
             val res = EspHttpClient.getSettings(host)
@@ -780,21 +787,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (remote.ip.isNotBlank() && remote.ip != "0.0.0.0") {
                     prefsRepo.setManualEspIp(remote.ip)
                 }
-                _remoteStatusMessage.value = "Nastavitve in status prebrani z ESP32 ($host)"
+                _remoteStatusMessage.value = str.settingsReadSuccess.format(host)
             }.onFailure { err ->
-                _remoteStatusMessage.value = "Branje z $host ni uspelo: ${err.message ?: "brez povezave"}"
+                _remoteStatusMessage.value =
+                    str.settingsReadFailed.format(host, err.message ?: str.noConnectionShort)
             }
         }
     }
 
     fun triggerEspFactoryReset(hostOverride: String = "") {
         viewModelScope.launch {
+            val str = KlicLinkContainer.currentStrings()
             _isRemoteBusy.value = true
             if (bleManager.hasConfigCharacteristic()) {
                 val ok = bleManager.triggerEspFactoryReset()
                 _isRemoteBusy.value = false
                 if (ok) {
-                    _remoteStatusMessage.value = "Ukaz za ponastavitev in čiščenje pomnilnika poslan na ESP32."
+                    _remoteStatusMessage.value = str.factoryResetSent
                     return@launch
                 }
             }
@@ -802,9 +811,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = EspHttpClient.factoryReset(host)
             _isRemoteBusy.value = false
             res.onSuccess {
-                _remoteStatusMessage.value = "ESP32-C3 ponastavlja nastavitve in čisti pomnilnik..."
+                _remoteStatusMessage.value = str.factoryResetRunning
             }.onFailure { err ->
-                _remoteStatusMessage.value = "Ponastavitev ni uspela: ${err.message ?: "ni povezave z ESP32"}"
+                _remoteStatusMessage.value =
+                    str.factoryResetFailed.format(err.message ?: str.noConnectionShort)
             }
         }
     }

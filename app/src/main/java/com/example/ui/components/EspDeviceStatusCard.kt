@@ -46,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import com.example.model.BleConnectionState
 import com.example.model.EspDeviceConfig
 import com.example.ui.KlicLinkUiState
+import com.example.ui.i18n.AppStrings
+import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.AmberPending
 import com.example.ui.theme.CoralError
 import com.example.ui.theme.EmeraldSynced
@@ -60,6 +62,7 @@ fun EspLiveStatusCard(
     onOpenWebUi: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val str = LocalStrings.current
     val esp = state.espStatus
     val bleConnected = state.connectionState is BleConnectionState.Connected
     val targetHost = esp?.ip?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
@@ -86,7 +89,7 @@ fun EspLiveStatusCard(
                         tint = MaterialTheme.colorScheme.primary
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Status ESP32-C3 naprave", style = MaterialTheme.typography.titleMedium)
+                    Text(str.espStatusTitle, style = MaterialTheme.typography.titleMedium)
                 }
                 Row {
                     IconButton(
@@ -97,7 +100,7 @@ fun EspLiveStatusCard(
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Refresh,
-                            contentDescription = "Osveži status ESP32",
+                            contentDescription = str.refresh,
                             tint = MaterialTheme.colorScheme.primary
                         )
                     }
@@ -110,7 +113,7 @@ fun EspLiveStatusCard(
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Schedule,
-                            contentDescription = "Sinhroniziraj uro ESP32",
+                            contentDescription = str.syncEspClockBtn,
                             tint = if (bleConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -122,7 +125,7 @@ fun EspLiveStatusCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 LinkPill(
-                    label = if (bleConnected) "BLE: Povezano" else "BLE: Prekinjeno",
+                    label = if (bleConnected) str.bleConnectedPill else str.bleDisconnectedPill,
                     active = bleConnected,
                     activeColor = EmeraldSynced,
                     inactiveColor = AmberPending
@@ -132,14 +135,14 @@ fun EspLiveStatusCard(
                         label = when {
                             esp.apMode -> "WiFi: AP KlicLink-Setup"
                             esp.wifiConnected -> "WiFi: ${esp.ssid} (${esp.wifiRssi} dBm)"
-                            else -> "WiFi: Ni povezave"
+                            else -> str.wifiNone
                         },
                         active = esp.wifiConnected,
                         activeColor = EmeraldSynced,
                         inactiveColor = if (esp.apMode) AmberPending else CoralError
                     )
                     LinkPill(
-                        label = if (esp.smsEnabled) "SMS → ${esp.smsTarget}" else "SMS posr.: Izklopljeno",
+                        label = if (esp.smsEnabled) "SMS → ${esp.smsTarget}" else "${str.smsCardTitle}: ${str.disabledLabel}",
                         active = esp.smsEnabled,
                         activeColor = MaterialTheme.colorScheme.primary,
                         inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -169,7 +172,7 @@ fun EspLiveStatusCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     StatusMetricBox(
-                        label = "IP naslov",
+                        label = str.ipAddressLabel,
                         value = esp.ip.ifBlank { "0.0.0.0" },
                         mono = true,
                         modifier = Modifier.weight(1f)
@@ -191,12 +194,12 @@ fun EspLiveStatusCard(
                         if (esp.dstLabel.isNotBlank()) append(" • ${esp.dstLabel}")
                     }
                     StatusMetricBox(
-                        label = "Ura ESP32 & Čas. pas",
+                        label = str.espClockTzLabel,
                         value = timeTxt,
                         modifier = Modifier.weight(1.3f)
                     )
                     StatusMetricBox(
-                        label = "Deluje / SPIFFS",
+                        label = str.uptimeSpiffsLabel,
                         value = "${formatUptime(esp.uptimeSec)} | ${esp.spiffsUsedPct}%",
                         mono = true,
                         modifier = Modifier.weight(1f)
@@ -208,13 +211,13 @@ fun EspLiveStatusCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     StatusMetricBox(
-                        label = "Čaka klic",
+                        label = str.awaitingCallLabel,
                         value = "${esp.pendingCount}",
                         accent = AmberPending,
                         modifier = Modifier.weight(1f)
                     )
                     StatusMetricBox(
-                        label = "Opravljeno",
+                        label = str.doneLabel,
                         value = "${esp.doneCount}",
                         accent = EmeraldSynced,
                         modifier = Modifier.weight(1f)
@@ -240,7 +243,7 @@ fun EspLiveStatusCard(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Odpri IP")
+                            Text(str.openIpBtn)
                         }
                     }
                     OutlinedButton(
@@ -251,16 +254,12 @@ fun EspLiveStatusCard(
                     ) {
                         Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Odpri DNS")
+                        Text(str.openDnsBtn)
                     }
                 }
             } else {
                 Text(
-                    text = if (bleConnected) {
-                        "Pridobivam podroben status iz ESP32-C3... Tapnite ikono za osvežitev."
-                    } else {
-                        "ESP32-C3 trenutno ni povezan. Povežite BLE ali vnesite IP / kliknite Osveži."
-                    },
+                    text = if (bleConnected) str.espStatusLoadingBle else str.espStatusDisconnected,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -277,6 +276,7 @@ fun EspDeviceSettingsCard(
     onRebootEsp: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val str = LocalStrings.current
     val cfg = state.espDeviceConfig
     var devName by remember(cfg.deviceName) { mutableStateOf(cfg.deviceName) }
     var hostName by remember(cfg.hostname) { mutableStateOf(cfg.hostname) }
@@ -302,11 +302,11 @@ fun EspDeviceSettingsCard(
                     tint = MaterialTheme.colorScheme.primary
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("Naprava, DNS, OLED & Časovni pas", style = MaterialTheme.typography.titleMedium)
+                Text(str.espDeviceTitle, style = MaterialTheme.typography.titleMedium)
             }
 
             Text(
-                text = "Ob shranjevanju se nastavitve zapišejo na ESP32-C3 in se plošča samodejno ponovno zažene z novimi vrednostmi.",
+                text = str.espDeviceDesc,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -314,7 +314,7 @@ fun EspDeviceSettingsCard(
             OutlinedTextField(
                 value = devName,
                 onValueChange = { devName = it },
-                label = { Text("BLE ime naprave") },
+                label = { Text(str.bleDeviceNameLabel) },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -325,7 +325,7 @@ fun EspDeviceSettingsCard(
                 value = hostName,
                 onValueChange = { hostName = it },
                 label = { Text("DNS Hostname (.local)") },
-                supportingText = { Text("Dostop v brskalniku: http://${hostName.trim().lowercase().ifBlank { "kliclink" }}.local") },
+                supportingText = { Text("http://${hostName.trim().lowercase().ifBlank { "kliclink" }}.local") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -333,12 +333,12 @@ fun EspDeviceSettingsCard(
             )
 
             Text(
-                text = "OLED zaslon na ESP32-C3:",
+                text = str.oledScreenLabel,
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("72x40" to "0.42\" (72x40)", "128x64" to "0.96\" (128x64)", "off" to "Izklopljen").forEach { (id, label) ->
+                listOf("72x40" to "0.42\" (72x40)", "128x64" to "0.96\" (128x64)", "off" to str.oledOffLabel).forEach { (id, label) ->
                     FilterChip(
                         selected = oledMode == id,
                         onClick = { oledMode = id },
@@ -349,7 +349,7 @@ fun EspDeviceSettingsCard(
             }
 
             Text(
-                text = "Časovni pas (zimski/letni čas):",
+                text = str.tzLabel,
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -357,7 +357,7 @@ fun EspDeviceSettingsCard(
                 FilterChip(
                     selected = tzPosix == "CET-1CEST,M3.5.0,M10.5.0/3",
                     onClick = { tzPosix = "CET-1CEST,M3.5.0,M10.5.0/3" },
-                    label = { Text("Slovenija (CET/CEST)") }
+                    label = { Text("Slovenija / CET/CEST") }
                 )
                 FilterChip(
                     selected = tzPosix == "UTC0",
@@ -369,7 +369,7 @@ fun EspDeviceSettingsCard(
             OutlinedTextField(
                 value = tzPosix,
                 onValueChange = { tzPosix = it },
-                label = { Text("POSIX TZ pravilo") },
+                label = { Text("POSIX TZ") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -394,7 +394,7 @@ fun EspDeviceSettingsCard(
                     .minimumInteractiveComponentSize()
                     .testTag("save_esp_device_config_button")
             ) {
-                Text("Shrani in ponovno zaženi ESP32")
+                Text(str.saveDeviceRebootBtn)
             }
 
             OutlinedButton(
@@ -407,7 +407,7 @@ fun EspDeviceSettingsCard(
             ) {
                 Icon(Icons.Filled.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Ponovno zaženi ESP32-C3 zdaj")
+                Text(str.rebootEspNowBtn)
             }
         }
     }

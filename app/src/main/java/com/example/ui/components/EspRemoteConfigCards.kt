@@ -56,6 +56,8 @@ import androidx.compose.ui.unit.dp
 import com.example.model.BleConnectionState
 import com.example.model.EspWifiNetwork
 import com.example.ui.KlicLinkUiState
+import com.example.ui.i18n.AppStrings
+import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.AmberPending
 import com.example.ui.theme.CoralError
 import com.example.ui.theme.EmeraldSynced
@@ -68,6 +70,7 @@ fun EspWifiSettingsCard(
     onSaveWifi: (String, String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val str = LocalStrings.current
     val isBleConnected = state.connectionState is BleConnectionState.Connected
     val currentSsid = state.espStatus?.ssid.orEmpty()
     var ssidInput by remember(currentSsid) {
@@ -100,46 +103,20 @@ fun EspWifiSettingsCard(
                         tint = MaterialTheme.colorScheme.primary
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("WiFi nastavitve na ESP32-C3", style = MaterialTheme.typography.titleMedium)
+                    Text(str.espWifiTitle, style = MaterialTheme.typography.titleMedium)
                 }
                 Surface(
                     color = (if (isBleConnected) EmeraldSynced else AmberPending).copy(alpha = 0.16f),
                     shape = RoundedCornerShape(999.dp)
                 ) {
                     Text(
-                        text = if (isBleConnected) "Preko BLE" else "Preko HTTP",
+                        text = if (isBleConnected) str.viaBle else str.viaHttp,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isBleConnected) EmeraldSynced else AmberPending,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
             }
-
-            if (isBleConnected && !state.hasBleConfigChar) {
-                Surface(
-                    color = AmberPending.copy(alpha = 0.16f),
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Povezani ESP32-C3 še nima nove BLE WiFi/Config storitve. Naložite posodobljeno kodo (esp32_c3_kliclink.ino).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AmberPending,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-            }
-
-            Text(
-                text = if (state.espStatus != null) {
-                    val modeTxt = if (state.espStatus.apMode) "AP način: KlicLink-Setup" else "Povezan na: ${state.espStatus.ssid}"
-                    "$modeTxt (${state.espStatus.ip.ifBlank { "0.0.0.0" }})"
-                } else {
-                    "Skenirajte in nastavite domače WiFi omrežje neposredno s telefona preko BLE (ali preko AP 192.168.4.1)."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
 
             OutlinedButton(
                 onClick = { onScanWifi(targetHost) },
@@ -152,36 +129,16 @@ fun EspWifiSettingsCard(
                 if (state.isScanningEspWifi) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text("ESP32 skenira WiFi omrežja...")
+                    Text(str.scanningEspWifi)
                 } else {
                     Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Skeniraj WiFi omrežja na ESP32")
-                }
-            }
-
-            AnimatedVisibility(visible = state.espWifiScanEmpty) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "ESP32 ni zaznal bližnjih 2.4 GHz omrežij. Ime omrežja lahko vpišete ročno spodaj.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(10.dp)
-                    )
+                    Text(str.scanEspWifiBtn)
                 }
             }
 
             AnimatedVisibility(visible = state.espWifiNetworks.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Najdena omrežja (${state.espWifiNetworks.size} — tapnite za izbiro):",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                     state.espWifiNetworks.forEach { net ->
                         WifiNetworkItemRow(
                             network = net,
@@ -195,7 +152,7 @@ fun EspWifiSettingsCard(
             OutlinedTextField(
                 value = ssidInput,
                 onValueChange = { ssidInput = it },
-                label = { Text("Ime WiFi omrežja (SSID)") },
+                label = { Text(str.wifiSsidLabel) },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -205,7 +162,7 @@ fun EspWifiSettingsCard(
             OutlinedTextField(
                 value = passInput,
                 onValueChange = { passInput = it },
-                label = { Text("WiFi geslo") },
+                label = { Text(str.wifiPassLabel) },
                 singleLine = true,
                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
@@ -215,7 +172,7 @@ fun EspWifiSettingsCard(
                     ) {
                         Icon(
                             imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                            contentDescription = if (showPassword) "Skrij geslo" else "Prikaži geslo"
+                            contentDescription = null
                         )
                     }
                 },
@@ -232,7 +189,7 @@ fun EspWifiSettingsCard(
                     .minimumInteractiveComponentSize()
                     .testTag("esp_wifi_save_button")
             ) {
-                Text("Shrani WiFi in ponovno zaženi ESP32")
+                Text(str.saveWifiRebootBtn)
             }
         }
     }
@@ -270,7 +227,7 @@ private fun WifiNetworkItemRow(
             ) {
                 Icon(
                     imageVector = if (network.encrypted) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                    contentDescription = if (network.encrypted) "Zaklenjeno omrežje" else "Odprto omrežje",
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp)
                 )
@@ -299,6 +256,7 @@ fun EspResetTimersCard(
     onFactoryReset: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val str = LocalStrings.current
     val cfg = state.espResetConfig
     var promptSec by remember(cfg.promptSec) { mutableIntStateOf(cfg.promptSec) }
     var holdSec by remember(cfg.holdSec) { mutableIntStateOf(cfg.holdSec) }
@@ -324,11 +282,11 @@ fun EspResetTimersCard(
                     tint = MaterialTheme.colorScheme.primary
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("Reset ob zagonu ESP32 (OLED odštevanje)", style = MaterialTheme.typography.titleMedium)
+                Text(str.resetTimersTitle, style = MaterialTheme.typography.titleMedium)
             }
 
             Text(
-                text = "Ob restartu ESP32 na OLED zaslonu najprej obvesti, kdaj pritisnete gumb, počaka nastavljene sekunde, ob pritisku odšteva čas držanja ter ob spustu ponastavi nastavitve in počisti pomnilnik.",
+                text = str.resetTimersDesc,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -345,17 +303,17 @@ fun EspResetTimersCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    StepPill("1. Poziv", if (promptSec == 0) "Izklopljen" else "${promptSec}s")
+                    StepPill(str.resetStepPrompt, if (promptSec == 0) str.disabledLabel else "${promptSec}s")
                     Text("→", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    StepPill("2. Drži", "${holdSec}s")
+                    StepPill(str.resetStepHold, "${holdSec}s")
                     Text("→", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    StepPill("3. Spusti", "Reset")
+                    StepPill(str.resetStepRelease, str.factoryResetBtn.take(6))
                 }
             }
 
             SecondsStepperRow(
-                title = "Čakanje na pritisk ob zagonu",
-                subtitle = if (promptSec == 0) "0 s = poziv ob zagonu onemogočen" else "Koliko sekund zaslon čaka na pritisk (privzeto 3 s)",
+                title = str.resetWaitTitle,
+                subtitle = if (promptSec == 0) str.resetWaitSubZero else str.resetWaitSub,
                 value = promptSec,
                 unit = "s",
                 min = 0,
@@ -365,8 +323,8 @@ fun EspResetTimersCard(
             )
 
             SecondsStepperRow(
-                title = "Odštevanje držanja gumba",
-                subtitle = "Koliko sekund je treba gumb držati do poziva za spust (privzeto 5 s)",
+                title = str.resetHoldTitle,
+                subtitle = str.resetHoldSub,
                 value = holdSec,
                 unit = "s",
                 min = 1,
@@ -376,8 +334,8 @@ fun EspResetTimersCard(
             )
 
             SecondsStepperRow(
-                title = "GPIO pin gumba za reset",
-                subtitle = "Standardni BOOT gumb na ESP32-C3 je GPIO 9",
+                title = str.resetPinTitle,
+                subtitle = str.resetPinSub,
                 value = pinNum,
                 unit = "",
                 min = 0,
@@ -394,7 +352,7 @@ fun EspResetTimersCard(
                     .minimumInteractiveComponentSize()
                     .testTag("save_esp_reset_config_button")
             ) {
-                Text("Shrani časovnike in zaženi ESP32")
+                Text(str.saveResetTimersBtn)
             }
 
             OutlinedButton(
@@ -408,7 +366,7 @@ fun EspResetTimersCard(
             ) {
                 Icon(Icons.Filled.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Ponastavi ESP32 in počisti pomnilnik")
+                Text(str.factoryResetBtn)
             }
         }
     }
@@ -416,22 +374,20 @@ fun EspResetTimersCard(
     if (factoryResetStep == 1) {
         AlertDialog(
             onDismissRequest = { factoryResetStep = 0 },
-            title = { Text("Potrditev 1/2: Tovarniška ponastavitev?") },
-            text = {
-                Text("To bo izbrisalo shranjeno WiFi geslo, vse nastavitve ter vse CSV dnevnike klicev v SPIFFS pomnilniku na ESP32-C3. Želite nadaljevati?")
-            },
+            title = { Text(str.factoryResetTitle1) },
+            text = { Text(str.factoryResetBody1) },
             confirmButton = {
                 Button(
                     onClick = { factoryResetStep = 2 },
                     colors = ButtonDefaults.buttonColors(containerColor = CoralError),
                     modifier = Modifier.testTag("factory_reset_step1_confirm")
                 ) {
-                    Text("Nadaljuj (1/2)")
+                    Text(str.factoryResetConfirm1)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { factoryResetStep = 0 }) {
-                    Text("Prekliči")
+                    Text(str.cancel)
                 }
             }
         )
@@ -440,10 +396,8 @@ fun EspResetTimersCard(
     if (factoryResetStep == 2) {
         AlertDialog(
             onDismissRequest = { factoryResetStep = 0 },
-            title = { Text("Zadnje opozorilo (2/2): Ste res prepričani?") },
-            text = {
-                Text("Vsi shranjeni podatki in klici na ESP32-C3 bodo NEPOVRATNO izbrisani, naprava pa se bo ponovno zagnala. Tega dejanja ni mogoče razveljaviti.")
-            },
+            title = { Text(str.factoryResetTitle2) },
+            text = { Text(str.factoryResetBody2) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -453,12 +407,12 @@ fun EspResetTimersCard(
                     colors = ButtonDefaults.buttonColors(containerColor = CoralError),
                     modifier = Modifier.testTag("factory_reset_step2_confirm")
                 ) {
-                    Text("DA, IZBRIŠI VSE (2/2)")
+                    Text(str.factoryResetConfirm2)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { factoryResetStep = 0 }) {
-                    Text("Prekliči")
+                    Text(str.cancel)
                 }
             }
         )
@@ -515,7 +469,7 @@ private fun SecondsStepperRow(
                     .minimumInteractiveComponentSize()
                     .testTag("${tagPrefix}_minus")
             ) {
-                Icon(Icons.Filled.Remove, contentDescription = "Zmanjšaj $title")
+                Icon(Icons.Filled.Remove, contentDescription = null)
             }
             Text(
                 text = if (unit.isNotEmpty()) "$value $unit" else "$value",
@@ -530,7 +484,7 @@ private fun SecondsStepperRow(
                     .minimumInteractiveComponentSize()
                     .testTag("${tagPrefix}_plus")
             ) {
-                Icon(Icons.Filled.Add, contentDescription = "Povečaj $title")
+                Icon(Icons.Filled.Add, contentDescription = null)
             }
         }
     }

@@ -60,6 +60,7 @@ import com.example.ui.components.EspLiveStatusCard
 import com.example.ui.components.EspResetTimersCard
 import com.example.ui.components.EspWifiSettingsCard
 import com.example.ui.components.SmsForwardingCard
+import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
 @Composable
@@ -77,6 +78,7 @@ fun Esp32SetupScreen(
     onRequestPermissions: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val str = LocalStrings.current
     val context = LocalContext.current
     val detectedIp = state.espStatus?.ip?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
     val detectedDns = state.espStatus?.dns?.takeIf { it.isNotBlank() } ?: "kliclink.local"
@@ -97,7 +99,7 @@ fun Esp32SetupScreen(
                 context.contentResolver.openOutputStream(uri)?.use { out ->
                     out.write(activeCode.toByteArray(Charsets.UTF_8))
                 }
-                Toast.makeText(context, "$activeFilename shranjen!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, str.fileSavedToast.format(activeFilename), Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -165,17 +167,17 @@ fun Esp32SetupScreen(
                                 tint = MaterialTheme.colorScheme.primary
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("Odpri ESP32-C3 WWW vmesnik", style = MaterialTheme.typography.titleMedium)
+                            Text(str.openEspWebTitle, style = MaterialTheme.typography.titleMedium)
                         }
                         Text(
-                            text = "Na malem C3 OLED zaslonu sta prikazana IP naslov in DNS ime (http://$detectedDns). Za nastavitev WiFi povežite telefon z ESP32-C3 prek BLE v zavihku Nastavitve → ESP32 WiFi.",
+                            text = str.openEspWebDesc,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         OutlinedTextField(
                             value = ipInput,
                             onValueChange = { ipInput = it },
-                            label = { Text("IP ali DNS naslov ESP32-C3") },
+                            label = { Text(str.espAddrInputLabel) },
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -200,7 +202,7 @@ fun Esp32SetupScreen(
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Odpri v brskalniku")
+                                Text(str.openInBrowserBtn)
                             }
                             OutlinedButton(
                                 onClick = {
@@ -210,7 +212,7 @@ fun Esp32SetupScreen(
                                 },
                                 modifier = Modifier.minimumInteractiveComponentSize()
                             ) {
-                                Text("DNS / Preberi")
+                                Text(str.dnsReadBtn)
                             }
                         }
                     }
@@ -226,7 +228,7 @@ fun Esp32SetupScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("BLE GATT Protokol (Android ↔ ESP32-C3)", style = MaterialTheme.typography.titleMedium)
+                        Text("BLE GATT Protocol", style = MaterialTheme.typography.titleMedium)
                         UuidRow("Service UUID", BleProtocol.SERVICE_UUID.toString())
                         UuidRow("Call Write JSON", BleProtocol.CHAR_CALL_UUID.toString())
                         UuidRow("Status Notify/Read", BleProtocol.CHAR_STATUS_UUID.toString())
@@ -252,7 +254,7 @@ fun Esp32SetupScreen(
                                 tint = MaterialTheme.colorScheme.primary
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("ESP32-C3 Firmware ($activeFilename)", style = MaterialTheme.typography.titleMedium)
+                            Text("${str.firmwareCardTitle} ($activeFilename)", style = MaterialTheme.typography.titleMedium)
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -270,16 +272,6 @@ fun Esp32SetupScreen(
                             )
                         }
 
-                        Text(
-                            text = if (useIdfCode) {
-                                "Nativna ESP-IDF v4.x C koda (NimBLE + I2C SSD1306 OLED na GPIO 5/6 + mDNS kliclink.local + POSIX TZ zimski/letni čas + SPIFFS CSV + esp_http_server). V CMakeLists.txt vključite nvs_flash, esp_wifi, esp_http_server, spiffs, mdns, bt."
-                            } else {
-                                "Nativna Arduino-ESP32 Core 4.0.0 koda izključno z vgrajenimi knjižnicami (<BLE.h>, WiFi, WebServer, DNSServer, ESPmDNS, Wire, SPIFFS — brez NimBLE). Vključuje OLED (72x40 / 128x64), mDNS kliclink.local, zimski/letni čas, SMS posredovanje, Click-to-Call in reset gumb."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -288,7 +280,7 @@ fun Esp32SetupScreen(
                                 onClick = {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     cm.setPrimaryClip(ClipData.newPlainText(activeFilename, activeCode))
-                                    Toast.makeText(context, "$activeFilename kopiran v odložišče", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, str.fileCopiedToast.format(activeFilename), Toast.LENGTH_SHORT).show()
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -297,7 +289,7 @@ fun Esp32SetupScreen(
                             ) {
                                 Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Kopiraj")
+                                Text(str.copyBtn)
                             }
 
                             FilledTonalButton(
@@ -311,7 +303,7 @@ fun Esp32SetupScreen(
                             ) {
                                 Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Shrani")
+                                Text(str.saveFileBtn)
                             }
 
                             OutlinedButton(
@@ -321,13 +313,13 @@ fun Esp32SetupScreen(
                                         putExtra(Intent.EXTRA_SUBJECT, activeFilename)
                                         putExtra(Intent.EXTRA_TEXT, activeCode)
                                     }
-                                    context.startActivity(Intent.createChooser(share, "Deli ESP32-C3 kodo"))
+                                    context.startActivity(Intent.createChooser(share, activeFilename))
                                 },
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .testTag("share_firmware_button")
                             ) {
-                                Icon(Icons.Filled.Share, contentDescription = "Deli kodo", modifier = Modifier.size(16.dp))
+                                Icon(Icons.Filled.Share, contentDescription = str.shareBtn, modifier = Modifier.size(16.dp))
                             }
                         }
 
@@ -337,7 +329,7 @@ fun Esp32SetupScreen(
                                 .fillMaxWidth()
                                 .testTag("toggle_firmware_preview_button")
                         ) {
-                            Text(if (showFullCode) "Skrij izvorno kodo" else "Prikaži izvorno kodo (${activeCode.lines().size} vrstic)")
+                            Text(if (showFullCode) str.hideCodeBtn else "${str.showCodeBtn} (${activeCode.lines().size} ${str.linesWord})")
                         }
 
                         if (showFullCode) {

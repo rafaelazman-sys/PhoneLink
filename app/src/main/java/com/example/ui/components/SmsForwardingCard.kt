@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import com.example.model.BleConnectionState
 import com.example.model.SmsForwardConfig
 import com.example.ui.KlicLinkUiState
+import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.AmberPending
 import com.example.ui.theme.CoralError
 import com.example.ui.theme.EmeraldSynced
@@ -56,6 +57,7 @@ fun SmsForwardingCard(
     onRequestPermissions: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val str = LocalStrings.current
     val s = state.settings
     val isBleConnected = state.connectionState is BleConnectionState.Connected
     val targetHost = state.espStatus?.ip?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
@@ -89,14 +91,14 @@ fun SmsForwardingCard(
                         tint = MaterialTheme.colorScheme.primary
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Posredovanje SMS sporočil", style = MaterialTheme.typography.titleMedium)
+                    Text(str.smsCardTitle, style = MaterialTheme.typography.titleMedium)
                 }
                 Surface(
                     color = (if (isBleConnected) EmeraldSynced else AmberPending).copy(alpha = 0.16f),
                     shape = RoundedCornerShape(999.dp)
                 ) {
                     Text(
-                        text = if (isBleConnected) "Sinhro BLE" else "Telefon/HTTP",
+                        text = if (isBleConnected) str.viaBle else str.viaHttp,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isBleConnected) EmeraldSynced else AmberPending,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -105,7 +107,7 @@ fun SmsForwardingCard(
             }
 
             Text(
-                text = "Prejeta SMS sporočila samodejno pošlje naprej na izbrano številko. Nastavitev se sinhronizira z ESP32-C3 spletnim vmesnikom.",
+                text = str.smsCardDesc,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -123,13 +125,13 @@ fun SmsForwardingCard(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Filled.Warning,
-                                contentDescription = "Manjkajo SMS dovoljenja",
+                                contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Za sprejem in pošiljanje SMS sporočil odobrite dovoljenja (RECEIVE_SMS / SEND_SMS).",
+                                text = str.smsPermWarning,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
@@ -141,7 +143,7 @@ fun SmsForwardingCard(
                                 .minimumInteractiveComponentSize()
                                 .testTag("grant_sms_permissions_button")
                         ) {
-                            Text("Odobri SMS dovoljenja")
+                            Text(str.smsGrantPermBtn)
                         }
                     }
                 }
@@ -153,9 +155,9 @@ fun SmsForwardingCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Vklopi posredovanje SMS", style = MaterialTheme.typography.bodyLarge)
+                    Text(str.smsEnableTitle, style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        text = "Samodejno prepošlji dohodni SMS na ciljno številko",
+                        text = str.smsEnableDesc,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -171,7 +173,7 @@ fun SmsForwardingCard(
             OutlinedTextField(
                 value = targetNumber,
                 onValueChange = { targetNumber = it },
-                label = { Text("Ciljna telefonska številka") },
+                label = { Text(str.smsTargetLabel) },
                 placeholder = { Text("+38641123456") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
@@ -186,9 +188,9 @@ fun SmsForwardingCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Vključi pošiljatelja v SMS", style = MaterialTheme.typography.bodyLarge)
+                    Text(str.smsIncludeSenderTitle, style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        text = "Doda ime in številko prvotnega pošiljatelja na začetek",
+                        text = str.smsIncludeSenderDesc,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -204,8 +206,8 @@ fun SmsForwardingCard(
             OutlinedTextField(
                 value = keywordFilter,
                 onValueChange = { keywordFilter = it },
-                label = { Text("Filter besed ali številk (neobvezno)") },
-                placeholder = { Text("npr. koda, račun, +38640 (prazno = vsi SMS)") },
+                label = { Text(str.smsFilterLabel) },
+                placeholder = { Text(str.smsFilterPlaceholder) },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -227,7 +229,7 @@ fun SmsForwardingCard(
                     .minimumInteractiveComponentSize()
                     .testTag("sms_fwd_save_button")
             ) {
-                Text("Shrani SMS nastavitve (Telefon + ESP32)")
+                Text(str.smsSaveBtn)
             }
 
             OutlinedButton(
@@ -242,12 +244,12 @@ fun SmsForwardingCard(
             ) {
                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Pošlji testni SMS na ciljno številko")
+                Text(str.smsTestBtn)
             }
 
             if (state.smsLogs.isNotEmpty()) {
                 Text(
-                    text = "Zadnja posredovana SMS sporočila:",
+                    text = str.smsRecentLogsTitle,
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -275,7 +277,7 @@ fun SmsForwardingCard(
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = "${timeFmt.format(Date(item.timestampSec * 1000L))} • ${if (item.success) "OK" else "Napaka"}",
+                                    text = "${timeFmt.format(Date(item.timestampSec * 1000L))} • ${if (item.success) "OK" else str.syncFailed}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (item.success) EmeraldSynced else CoralError
                                 )

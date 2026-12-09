@@ -19,6 +19,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelUuid
 import androidx.core.content.ContextCompat
+import com.example.KlicLinkContainer
 import com.example.model.BleConnectionState
 import com.example.model.BleDeviceItem
 import com.example.model.BleProtocol
@@ -112,6 +113,7 @@ class EspBleManager(private val context: Context) {
     data class UiConfigSyncEvent(
         val lang: String?,
         val layout: String?,
+        val phoneLang: String? = null,
         val fromLiveWebEdit: Boolean
     )
 
@@ -173,36 +175,38 @@ class EspBleManager(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun startScan() {
+        val str = KlicLinkContainer.currentStrings()
         if (!isBleSupported()) {
-            _connectionState.value = BleConnectionState.Error("Naprava ne podpira Bluetooth Low Energy.")
+            _connectionState.value = BleConnectionState.Error(str.bleNotSupported)
             return
         }
         if (!isBluetoothEnabled()) {
-            _connectionState.value = BleConnectionState.Error("Vklopite Bluetooth na telefonu.")
+            _connectionState.value = BleConnectionState.Error(str.bleDisabledError)
             return
         }
         if (!hasScanPermission()) {
-            _connectionState.value = BleConnectionState.Error("Manjka dovoljenje za iskanje BLE naprav.")
+            _connectionState.value = BleConnectionState.Error(str.bleMissingScanPerm)
             return
         }
 
         val scanner = bluetoothAdapter?.bluetoothLeScanner ?: run {
-            _connectionState.value = BleConnectionState.Error("BLE skener ni na voljo.")
+            _connectionState.value = BleConnectionState.Error(str.bleScannerUnavailable)
             return
         }
 
         stopScan()
         _scannedDevices.value = emptyList()
         _connectionState.value = BleConnectionState.Scanning
-        _lastBleLog.value = "Iskanje ESP32-C3 naprav..."
+        _lastBleLog.value = str.bleScanningDevices
 
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val device = result.device ?: return
+                val curStr = KlicLinkContainer.currentStrings()
                 val name = try {
-                    device.name ?: result.scanRecord?.deviceName ?: "Neznana BLE naprava"
+                    device.name ?: result.scanRecord?.deviceName ?: curStr.bleUnknownDevice
                 } catch (_: SecurityException) {
-                    result.scanRecord?.deviceName ?: "BLE naprava"
+                    result.scanRecord?.deviceName ?: curStr.bleUnknownDevice
                 }
                 val hasKlicService = result.scanRecord?.serviceUuids
                     ?.any { it == ParcelUuid(BleProtocol.SERVICE_UUID) } == true
@@ -228,8 +232,10 @@ class EspBleManager(private val context: Context) {
             }
 
             override fun onScanFailed(errorCode: Int) {
-                _connectionState.value = BleConnectionState.Error("Napaka BLE iskanja (koda $errorCode).")
-                _lastBleLog.value = "BLE skeniranje neuspešno ($errorCode)"
+                val curStr = KlicLinkContainer.currentStrings()
+                val msg = curStr.bleScanFailed.format(errorCode)
+                _connectionState.value = BleConnectionState.Error(msg)
+                _lastBleLog.value = msg
             }
         }
 
@@ -244,7 +250,7 @@ class EspBleManager(private val context: Context) {
             if (_connectionState.value is BleConnectionState.Scanning) {
                 stopScan()
                 _connectionState.value = BleConnectionState.Disconnected
-                _lastBleLog.value = "Iskanje zaključeno (${_scannedDevices.value.size} naprav)"
+                _lastBleLog.value = KlicLinkContainer.currentStrings().bleScanFinished.format(_scannedDevices.value.size)
             }
         }
     }
@@ -272,7 +278,7 @@ class EspBleManager(private val context: Context) {
         val scanner = bluetoothAdapter?.bluetoothLeScanner ?: return
         stopScan()
         _connectionState.value = BleConnectionState.Scanning
-        _lastBleLog.value = "Samodejno iskanje KlicLink ESP32-C3..."
+        _lastBleLog.value = KlicLinkContainer.currentStrings().bleAutoSearching
 
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -328,8 +334,9 @@ class EspBleManager(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun connect(address: String, displayName: String? = null) {
+        val str = KlicLinkContainer.currentStrings()
         if (!hasConnectPermission()) {
-            _connectionState.value = BleConnectionState.Error("Manjka dovoljenje BLUETOOTH_CONNECT.")
+            _connectionState.value = BleConnectionState.Error(str.bleMissingConnectPerm)
             return
         }
         val adapter = bluetoothAdapter ?: return
@@ -339,7 +346,7 @@ class EspBleManager(private val context: Context) {
         val device: BluetoothDevice = try {
             adapter.getRemoteDevice(address)
         } catch (_: IllegalArgumentException) {
-            _connectionState.value = BleConnectionState.Error("Neveljaven MAC naslov: $address")
+            _connectionState.value = BleConnectionState.Error(str.bleInvalidMac.format(address))
             return
         }
 
@@ -351,7 +358,7 @@ class EspBleManager(private val context: Context) {
 
         retriedServiceRefresh = false
         _connectionState.value = BleConnectionState.Connecting(label, address)
-        _lastBleLog.value = "Povezovanje z $label ($address)..."
+        _lastBleLog.value = "${str.connectingPrefix} $label ($address)..."
 
         activeGatt = device.connectGatt(
             context,
@@ -383,11 +390,12 @@ class EspBleManager(private val context: Context) {
         object : BluetoothGattCallback() {
             @SuppressLint("MissingPermission")
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                val str = KlicLinkContainer.currentStrings()
                 if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                     expectingRebootUntilMs = 0L
                     synchronized(cfgRxBuffer) { cfgRxBuffer.clear() }
                     refreshGattCache(gatt)
-                    _lastBleLog.value = "Povezano, zahtevam MTU 512..."
+                    _lastBleLog.value = str.bleConnectedMtuReq
                     gatt.requestMtu(512)
                 } else {
                     try {
@@ -402,14 +410,15 @@ class EspBleManager(private val context: Context) {
                     val rebooting = isExpectingReboot()
                     if (rebooting) {
                         _connectionState.value = BleConnectionState.Disconnected
-                        _lastBleLog.value = "ESP32 se ponovno zaganja z novimi nastavitvami..."
+                        _lastBleLog.value = str.bleEspRebootingLog
                     } else {
+                        val discMsg = str.bleDisconnectedStatus.format(status)
                         _connectionState.value = if (status != BluetoothGatt.GATT_SUCCESS && status != 0) {
-                            BleConnectionState.Error("BLE povezava prekinjena (status $status)")
+                            BleConnectionState.Error(discMsg)
                         } else {
                             BleConnectionState.Disconnected
                         }
-                        _lastBleLog.value = "Povezava z ESP32 prekinjena ($status)"
+                        _lastBleLog.value = discMsg
                     }
                 }
             }
@@ -417,7 +426,7 @@ class EspBleManager(private val context: Context) {
             @SuppressLint("MissingPermission")
             override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
                 currentMtu = if (status == BluetoothGatt.GATT_SUCCESS) mtu else 23
-                _lastBleLog.value = "MTU=$currentMtu, odkrivam storitve..."
+                _lastBleLog.value = KlicLinkContainer.currentStrings().bleMtuDiscovering.format(currentMtu)
                 scope.launch {
                     delay(200)
                     gatt.discoverServices()
@@ -426,8 +435,9 @@ class EspBleManager(private val context: Context) {
 
             @SuppressLint("MissingPermission")
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                val str = KlicLinkContainer.currentStrings()
                 if (status != BluetoothGatt.GATT_SUCCESS) {
-                    _connectionState.value = BleConnectionState.Error("Napaka pri odkrivanju GATT storitev ($status)")
+                    _connectionState.value = BleConnectionState.Error(str.bleGattDiscoveryError.format(status))
                     return
                 }
                 val service = gatt.getService(BleProtocol.SERVICE_UUID)
@@ -441,14 +451,13 @@ class EspBleManager(private val context: Context) {
                         }
                         return
                     }
-                    _connectionState.value = BleConnectionState.Error("Naprava nima KlicLink GATT storitve.")
+                    _connectionState.value = BleConnectionState.Error(str.bleNoServiceError)
                     disconnect()
                     return
                 }
 
                 val configChar = service.getCharacteristic(BleProtocol.CHAR_CONFIG_UUID)
                 if (configChar == null && !retriedServiceRefresh) {
-                    // Posodobi GATT predpomnilnik ce je bil ESP32 pravkar flashan z novo verzijo
                     retriedServiceRefresh = true
                     refreshGattCache(gatt)
                     scope.launch {
@@ -464,16 +473,16 @@ class EspBleManager(private val context: Context) {
                     mtu = currentMtu
                 )
                 _lastBleLog.value = if (configChar != null) {
-                    "KlicLink GATT pripravljen (MTU $currentMtu)"
+                    str.bleGattReady.format(currentMtu)
                 } else {
-                    "Opozorilo: stara koda na ESP32 brez WiFi/Config BLE"
+                    str.bleOldFirmwareWarn
                 }
 
                 scope.launch {
                     synchronized(cfgRxBuffer) { cfgRxBuffer.clear() }
                     val statusChar = service.getCharacteristic(BleProtocol.CHAR_STATUS_UUID)
                     if (statusChar != null) {
-                        var okSt = enableNotificationsAwait(gatt, statusChar)
+                        val okSt = enableNotificationsAwait(gatt, statusChar)
                         if (!okSt) {
                             delay(200)
                             enableNotificationsAwait(gatt, statusChar)
@@ -487,7 +496,7 @@ class EspBleManager(private val context: Context) {
                             okCfg = enableNotificationsAwait(gatt, configChar)
                         }
                         if (!okCfg) {
-                            _lastBleLog.value = "Opozorilo: CCCD naročnina za nastavitve ni potrjena"
+                            _lastBleLog.value = KlicLinkContainer.currentStrings().bleCccdWarn
                         }
                     }
 
@@ -676,12 +685,14 @@ class EspBleManager(private val context: Context) {
                     _espWifiNetworks.value = sorted
                     _espWifiScanEmpty.value = sorted.isEmpty()
                     _isEspWifiScanning.value = false
-                    _lastBleLog.value = "Najdenih ${sorted.size} WiFi omrežij"
+                    val str = KlicLinkContainer.currentStrings()
+                    val foundLog = str.wifiFoundCount.format(sorted.size, "BLE")
+                    _lastBleLog.value = foundLog
                     if (sorted.isEmpty()) {
-                        val extra = if (errCode < 0) " (koda $errCode)" else ""
-                        _espConfigFeedback.tryEmit("ESP32 ni našel nobenega 2.4 GHz WiFi omrežja v bližini$extra.")
+                        val extra = if (errCode < 0) " ($errCode)" else ""
+                        _espConfigFeedback.tryEmit(str.wifiNoneFound.format("BLE$extra"))
                     } else {
-                        _espConfigFeedback.tryEmit("Najdenih ${sorted.size} WiFi omrežij.")
+                        _espConfigFeedback.tryEmit(foundLog)
                     }
                 }
 
@@ -752,11 +763,12 @@ class EspBleManager(private val context: Context) {
                             )
                         )
                     }
-                    if (obj.has("lang") || obj.has("layout")) {
+                    if (obj.has("lang") || obj.has("layout") || obj.has("phoneLang")) {
                         _uiConfigEvents.tryEmit(
                             UiConfigSyncEvent(
                                 lang = if (obj.has("lang")) obj.optString("lang", "en") else null,
                                 layout = if (obj.has("layout")) obj.optString("layout", "portrait") else null,
+                                phoneLang = if (obj.has("phoneLang")) obj.optString("phoneLang", "").takeIf { it.isNotBlank() } else null,
                                 fromLiveWebEdit = false
                             )
                         )
@@ -784,13 +796,15 @@ class EspBleManager(private val context: Context) {
                         UiConfigSyncEvent(
                             lang = if (obj.has("lang")) obj.optString("lang", "en") else null,
                             layout = if (obj.has("layout")) obj.optString("layout", "portrait") else null,
+                            phoneLang = if (obj.has("phoneLang")) obj.optString("phoneLang", "").takeIf { it.isNotBlank() } else null,
                             fromLiveWebEdit = true
                         )
                     )
                 }
 
                 "ack" -> {
-                    val msg = obj.optString("msg", "Nastavitve shranjene na ESP32.")
+                    val str = KlicLinkContainer.currentStrings()
+                    val msg = obj.optString("msg", str.bleAckFallback).ifBlank { str.bleAckFallback }
                     if (obj.optBoolean("reboot", false)) {
                         expectingRebootUntilMs = System.currentTimeMillis() + 12_000L
                     }
@@ -802,13 +816,13 @@ class EspBleManager(private val context: Context) {
                     val num = obj.optString("num", "").trim()
                     val name = obj.optString("name", "").trim()
                     if (num.isNotEmpty()) {
-                        _lastBleLog.value = "Klic s spleta: $num"
+                        _lastBleLog.value = KlicLinkContainer.currentStrings().bleWebDialLog.format(num)
                         _dialRequests.tryEmit(DialRequest(number = num, callerName = name))
                     }
                 }
 
                 "hangup" -> {
-                    _lastBleLog.value = "Prekinitev klica s spleta"
+                    _lastBleLog.value = KlicLinkContainer.currentStrings().bleWebHangupLog
                     _hangupRequests.tryEmit(Unit)
                 }
 
@@ -816,7 +830,7 @@ class EspBleManager(private val context: Context) {
                     val num = obj.optString("num", "").trim()
                     val inc = if (obj.has("inc")) obj.optBoolean("inc", true) else null
                     val flt = if (obj.has("flt")) obj.optString("flt", "") else null
-                    _lastBleLog.value = "Zahteva za testni SMS s spleta"
+                    _lastBleLog.value = KlicLinkContainer.currentStrings().bleWebTestSmsLog
                     _testSmsRequests.tryEmit(
                         TestSmsRequest(
                             targetNumber = num,
@@ -836,11 +850,12 @@ class EspBleManager(private val context: Context) {
         val char = service.getCharacteristic(BleProtocol.CHAR_CALL_UUID) ?: return@withLock false
         if (!hasConnectPermission()) return@withLock false
 
+        val str = KlicLinkContainer.currentStrings()
         val ok = writeChunked(gatt, char, jsonLine)
         if (ok) {
-            _lastBleLog.value = "Poslano na ESP32 (${jsonLine.length + 1} B)"
+            _lastBleLog.value = str.blePacketSentLog.format(jsonLine.length + 1)
         } else {
-            _lastBleLog.value = "Napaka pošiljanja BLE paketa"
+            _lastBleLog.value = str.blePacketErrorLog
         }
         ok
     }
@@ -864,9 +879,7 @@ class EspBleManager(private val context: Context) {
                 delay(16_000)
                 if (_isEspWifiScanning.value) {
                     _isEspWifiScanning.value = false
-                    _espConfigFeedback.tryEmit(
-                        "WiFi skeniranje je poteklo brez odgovora ESP32. Preverite, da je na ESP32-C3 naložena posodobljena koda esp32_c3_kliclink.ino."
-                    )
+                    _espConfigFeedback.tryEmit(KlicLinkContainer.currentStrings().bleWifiTimeoutMsg)
                 }
             }
         } else {
@@ -955,11 +968,16 @@ class EspBleManager(private val context: Context) {
         return sendConfigCommand(obj)
     }
 
-    suspend fun saveUiConfig(lang: String? = null, layout: String? = null): Boolean {
+    suspend fun saveUiConfig(
+        lang: String? = null,
+        layout: String? = null,
+        phoneLang: String? = null
+    ): Boolean {
         val obj = JSONObject().apply {
             put("cmd", "set_ui")
             if (lang != null) put("lang", lang.trim().lowercase())
             if (layout != null) put("layout", layout.trim().lowercase())
+            if (phoneLang != null) put("phoneLang", phoneLang.trim().lowercase())
         }
         return sendConfigCommand(obj)
     }
@@ -1031,7 +1049,7 @@ class EspBleManager(private val context: Context) {
         val epochBytes = (System.currentTimeMillis() / 1000L).toString().toByteArray(Charsets.UTF_8)
         val ok = writeCharacteristicAwait(gatt, char, epochBytes)
         if (ok) {
-            _lastBleLog.value = "Ura ESP32-C3 sinhronizirana"
+            _lastBleLog.value = KlicLinkContainer.currentStrings().bleClockSyncedLog
         }
         ok
     }
