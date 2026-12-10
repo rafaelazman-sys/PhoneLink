@@ -1,0 +1,27 @@
+{
+  "name": "KlicLink ESP32-C3 Firmware Flasher",
+  "short_name": "KlicLink Flasher",
+  "description": "1-Click ESP32-C3 Firmware Flasher for KlicLink Call & SMS Bridge",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "icon.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    }
+  ],
+  "builds": [
+    {
+      "chipFamily": "ESP32-C3",
+      "parts": [
+        { "path": "firmware/bootloader.bin", "offset": 0 },
+        { "path": "firmware/partition-table.bin", "offset": 32768 },
+        { "path": "firmware/ota_data_initial.bin", "offset": 57344 },
+        { "path": "firmware/KlicLink_C3_full.bin", "offset": 65536 }
+      ]
+    }
+  ]
+}
