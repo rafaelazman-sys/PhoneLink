@@ -18,6 +18,20 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      - name: Generate debug.keystore if missing
+        run: |
+          if [ ! -f "debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -keypass android \
+              -alias androiddebugkey \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
       - name: Build APK
         run: |
           chmod +x gradlew
