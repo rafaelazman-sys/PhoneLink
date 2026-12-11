@@ -60,7 +60,7 @@ jobs:
         run: bash scripts/firmware-publish.sh check /tmp/KlicLink_C3_Full.bin
 
       - name: Keep a downloadable copy (Artifacts)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: KlicLink_C3_Full
           path: /tmp/KlicLink_C3_Full.bin
