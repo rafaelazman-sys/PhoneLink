@@ -31,7 +31,7 @@
 
 ### Installation Guide
 #### Option A: 1-Click Web Flasher (Browser)
-Connect your ESP32-C3 via USB, open our [GitHub Pages Flasher](https://your-username.github.io/KlicLink/), select **KlicLink v3.0**, and click **Install**.
+Connect your ESP32-C3 via USB, open our [GitHub Pages Flasher](https://rafaelazman-sys.github.io/PhoneLink/), select **KlicLink v3.0**, and click **Install**.
 
 #### Option B: Arduino IDE
 1. Install ESP32 board package (`2.0.14+` or `3.x`).
@@ -51,7 +51,7 @@ Connect your ESP32-C3 via USB, open our [GitHub Pages Flasher](https://your-user
 ### Support Development / Buy Me a Coffee
 If KlicLink has been useful to you, consider supporting further open-source development:
 
-[![PayPal Donate](https://img.shields.io/badge/Donate-PayPal-blue.svg?logo=paypal)](https://paypal.me/TVOJ_PAYPAL_LINK)
+[![PayPal Donate](https://img.shields.io/badge/Donate-PayPal-blue.svg?logo=paypal)](https://paypal.me/rafaelazman)
 
 ---
 
@@ -82,7 +82,7 @@ If KlicLink has been useful to you, consider supporting further open-source deve
 
 ### Navodila za Namestitev
 #### Možnost A: 1-Klik Namestitev preko Spletnega Brskalnika
-Povežite ESP32-C3 preko USB, odprite našo [GitHub Pages stran](https://your-username.github.io/KlicLink/), izberite vdelano programsko opremo in kliknite **Install**.
+Povežite ESP32-C3 preko USB, odprite našo [GitHub Pages stran](https://rafaelazman-sys.github.io/PhoneLink/), izberite vdelano programsko opremo in kliknite **Install**.
 
 #### Možnost B: Arduino IDE
 1. Namestite ESP32 paket v Arduino IDE.
@@ -102,7 +102,7 @@ Povežite ESP32-C3 preko USB, odprite našo [GitHub Pages stran](https://your-us
 ### Podprite Razvoj
 Če vam KlicLink olajšuje vsakdan, lahko podprete nadaljnji razvoj:
 
-[![PayPal Donate](https://img.shields.io/badge/Donate-PayPal-blue.svg?logo=paypal)](https://paypal.me/TVOJ_PAYPAL_LINK)
+[![PayPal Donate](https://img.shields.io/badge/Donate-PayPal-blue.svg?logo=paypal)](https://paypal.me/rafaelazman)
 
 ---
 
@@ -125,7 +125,7 @@ Povežite ESP32-C3 preko USB, odprite našo [GitHub Pages stran](https://your-us
 
 ### Installationsanleitung
 #### Option A: 1-Klick Web-Flasher (Browser)
-ESP32-C3 per USB anschließen, unsere [GitHub Pages](https://your-username.github.io/KlicLink/) öffnen und auf **Install** klicken.
+ESP32-C3 per USB anschließen, unsere [GitHub Pages](https://rafaelazman-sys.github.io/PhoneLink/) öffnen und auf **Install** klicken.
 
 #### Option B: Arduino IDE
 1. ESP32-Board-Paket installieren.
@@ -144,7 +144,7 @@ ESP32-C3 per USB anschließen, unsere [GitHub Pages](https://your-username.githu
 ### Entwicklung Unterstützen
 Wenn Ihnen KlicLink gefällt, unterstützen Sie uns gerne per Spende:
 
-[![PayPal Donate](https://img.shields.io/badge/Donate-PayPal-blue.svg?logo=paypal)](https://paypal.me/TVOJ_PAYPAL_LINK)
+[![PayPal Donate](https://img.shields.io/badge/Donate-PayPal-blue.svg?logo=paypal)](https://paypal.me/rafaelazman)
 
 ---
 
@@ -162,12 +162,12 @@ Wenn Ihnen KlicLink gefällt, unterstützen Sie uns gerne per Spende:
 
 ### Hardverski Zahtjevi
 * **Mikrokontroler:** ESP32-C3 SuperMini.
-* **Zaslon (opcionalno):** 0.42" I2C OLED (SSD1306, 72x40) na GPIO 4 (SDA) i GPIO 5 (SCL).
+* **Zaslon (opcionalno):** 0.42" I2C OLED (SSD1306, 72x40) na GPIO 4 (SDA) og GPIO 5 (SCL).
 * **Statusna LED:** Ugrađena plava LED dioda na GPIO 8.
 
 ### Vodič za Instalaciju
 #### Opcija A: 1-Klik Web Flešer (Preglednik)
-Spojite ESP32-C3 putem USB-a, otvorite našu [GitHub Pages stranicu](https://your-username.github.io/KlicLink/) i kliknite **Install**.
+Spojite ESP32-C3 putem USB-a, otvorite našu [GitHub Pages stranicu](https://rafaelazman-sys.github.io/PhoneLink/) i kliknite **Install**.
 
 #### Opcija B: Arduino IDE
 1. Instalirajte ESP32 paket u Arduino IDE.
@@ -186,4 +186,4 @@ Spojite ESP32-C3 putem USB-a, otvorite našu [GitHub Pages stranicu](https://you
 ### Podržite Razvoj
 Ako vam KlicLink koristi, slobodno podržite daljnji razvoj donacijom:
 
-[![PayPal Donate](https://img.shields.io/badge/Donate-PayPal-blue.svg?logo=paypal)](https://paypal.me/TVOJ_PAYPAL_LINK)
+[![PayPal Donate](https://img.shields.io/badge/Donate-PayPal-blue.svg?logo=paypal)](https://paypal.me/rafaelazman)
