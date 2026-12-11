@@ -1,0 +1,79 @@
+name: Build firmware (ESP32-C3)
+
+# Compiles app/src/main/assets/esp32_c3_kliclink.ino into a ready-to-flash .bin.
+#  - Manual run:  Actions -> "Build firmware" -> Run workflow
+#       publish = false  -> only produces a downloadable test file (Artifacts)
+#       publish = true   -> also puts it on the website (docs/) and fixes manifest.json
+#  - Automatic run on every change of the .ino: ONLY publishes if the file
+#       firmware/AUTOBUILD exists (create it after you tested one build on a real ESP32).
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish to website (docs/)?"
+        type: boolean
+        default: false
+  push:
+    branches: [ main ]
+    paths:
+      - 'app/src/main/assets/esp32_c3_kliclink.ino'
+      - 'scripts/firmware-publish.sh'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-firmware
+  cancel-in-progress: false
+
+env:
+  ESP_INDEX: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+  ESP_CORE: 4.0.0
+  # Same settings as the working hand-made image: ESP32C3 Dev Module, USB CDC On Boot,
+  # DIO, 4 MB, partition scheme "No OTA (2MB APP/2MB SPIFFS)"
+  FQBN: esp32:esp32:esp32c3:CDCOnBoot=cdc,FlashMode=dio,FlashSize=4M,PartitionScheme=no_ota
+
+jobs:
+  build:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 core
+        run: |
+          arduino-cli core update-index --additional-urls "$ESP_INDEX"
+          arduino-cli core install "esp32:esp32@${ESP_CORE}" --additional-urls "$ESP_INDEX"
+
+      - name: Compile
+        run: |
+          mkdir -p /tmp/sk/esp32_c3_kliclink
+          cp app/src/main/assets/esp32_c3_kliclink.ino /tmp/sk/esp32_c3_kliclink/
+          arduino-cli compile --fqbn "$FQBN" --export-binaries --output-dir /tmp/out /tmp/sk/esp32_c3_kliclink
+          ls -la /tmp/out
+          MERGED=$(ls /tmp/out/*.merged.bin | head -n1)
+          cp "$MERGED" /tmp/KlicLink_C3_Full.bin
+
+      - name: Check image
+        run: bash scripts/firmware-publish.sh check /tmp/KlicLink_C3_Full.bin
+
+      - name: Keep a downloadable copy (Artifacts)
+        uses: actions/upload-artifact@v4
+        with:
+          name: KlicLink_C3_Full
+          path: /tmp/KlicLink_C3_Full.bin
+
+      - name: Publish to docs/ (if requested)
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish) || (github.event_name == 'push' && hashFiles('firmware/AUTOBUILD') != '') }}
+        run: |
+          bash scripts/firmware-publish.sh publish /tmp/KlicLink_C3_Full.bin
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/KlicLink_C3_Full.bin docs/manifest.json
+          if git diff --cached --quiet; then echo "No changes."; else
+            git commit -m "chore: rebuild firmware [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
