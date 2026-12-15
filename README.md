@@ -193,3 +193,4 @@ Spojite ESP32-C3 putem USB-a, otvorite našu [GitHub Pages stranicu](https://raf
 Ako vam KlicLink koristi, slobodno podržite daljnji razvoj donacijom:
 
 [![PayPal Donate](https://img.shields.io/badge/Donate-PayPal-blue.svg?logo=paypal)](https://paypal.me/rafaelazman)
+👤 **Author:** [azman.art](https://www.azman.art)
